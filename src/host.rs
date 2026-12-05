@@ -8,6 +8,7 @@ use mlua::{
     SerializeOptions, StdLib, Table, Thread, ThreadStatus, Value, Variadic,
     VmState,
 };
+use serde::Serialize;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -27,6 +28,9 @@ const LUA_TO_JSON: DeserializeOptions =
 const JSON_TO_LUA: SerializeOptions = SerializeOptions::new()
     .serialize_none_to_null(false)
     .serialize_unit_to_null(false);
+/// Keys gnosis keeps for itself; plugins bind any other character.
+pub const RESERVED_KEYS: &str = "hjklcq";
+
 /// A plugin's code and the user's settings overrides, read from
 /// `<name>.lua` and `<name>.toml` side by side.
 pub struct PluginSource {
@@ -79,7 +83,8 @@ impl PluginSource {
 /// A loaded Lua plugin in its own sandboxed interpreter. The
 /// module may declare `every`, `creates`, `run`, `widget`,
 /// `activate` (enter on its widget, given the row under the cursor)
-/// and `commands`, and calls the global `settings { ... }` with its
+/// and `commands`, each with a `help` line and optionally a `key`
+/// that runs it on the focused widget's row, and calls the global `settings { ... }` with its
 /// defaults to receive them merged with the user's overrides.
 /// Plugins never touch disk directly: reads go through
 /// FileAccess, and created files stay pending until gnosis
@@ -92,6 +97,38 @@ pub struct Plugin {
     capabilities: Rc<PluginCapabilities>,
     cadence: Option<Cadence>,
     settings: JsonTable,
+    commands: BTreeMap<String, CommandDeclaration>,
+}
+
+/// What `g.plugins.list()` shows of each discovered plugin, as
+/// `{ name, state = "ready" | "waiting" | "broken" | "disabled" }`
+/// with `error` when broken.
+#[derive(Serialize, Clone)]
+pub struct PluginStatus {
+    pub name: String,
+    #[serde(flatten)]
+    pub state: PluginState,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum PluginState {
+    Ready,
+    Waiting,
+    Broken { error: String },
+    Disabled,
+}
+
+/// A change to the plugin set a run asks for through `g.plugins`,
+/// carried out by gnosis once the run completes.
+pub enum PluginRequest {
+    Enable { plugin: String, enabled: bool },
+    Configure { plugin: String },
+}
+
+pub struct CommandDeclaration {
+    pub help: String,
+    pub key: Option<char>,
 }
 
 /// One execution of a plugin entrypoint as a coroutine. It
@@ -151,6 +188,7 @@ impl Plugin {
             })?),
             None => None,
         };
+        let commands = Self::declared_commands(&module)?;
         let creatable_dir = match module.get::<Option<String>>("creates")? {
             Some(dir) => {
                 Some(VaultPath::parse(&dir).map_err(mlua::Error::external)?)
@@ -161,6 +199,8 @@ impl Plugin {
             files: FileAccess::new(vault_root.to_path_buf(), creatable_dir),
             state: RefCell::new(state),
             pending_files: RefCell::default(),
+            roster: RefCell::default(),
+            plugin_requests: RefCell::default(),
         });
         let api = capabilities.api_table(&lua)?;
         Ok(Plugin {
@@ -171,6 +211,7 @@ impl Plugin {
             capabilities,
             cadence,
             settings: settings.take(),
+            commands,
         })
     }
 
@@ -178,19 +219,8 @@ impl Plugin {
         &self.settings
     }
 
-    pub fn commands(&self) -> mlua::Result<BTreeMap<String, String>> {
-        let Some(commands) = self.module.get::<Option<Table>>("commands")?
-        else {
-            return Ok(BTreeMap::new());
-        };
-        commands
-            .pairs::<String, Table>()
-            .map(|pair| {
-                let (name, command) = pair?;
-                let help = command.get::<Option<String>>("help")?;
-                Ok((name, help.unwrap_or_default()))
-            })
-            .collect()
+    pub fn commands(&self) -> &BTreeMap<String, CommandDeclaration> {
+        &self.commands
     }
 
     pub fn cadence(&self) -> Option<Cadence> {
@@ -205,10 +235,16 @@ impl Plugin {
         self.capabilities.pending_files.take()
     }
 
+    pub fn take_plugin_requests(&self) -> Vec<PluginRequest> {
+        self.capabilities.plugin_requests.take()
+    }
+
     pub fn start(
         &self,
         entrypoint: &Entrypoint,
+        roster: &[PluginStatus],
     ) -> mlua::Result<Option<PluginRun>> {
+        self.capabilities.roster.replace(roster.to_vec());
         let (function, args) = match entrypoint {
             Entrypoint::Run => (self.module.get("run")?, Vec::new()),
             Entrypoint::Activate { item } => {
@@ -269,9 +305,14 @@ impl Plugin {
     pub fn abort(&self, run: &PluginRun) {
         *self.capabilities.state.borrow_mut() = run.state_before.clone();
         self.capabilities.pending_files.borrow_mut().clear();
+        self.capabilities.plugin_requests.borrow_mut().clear();
     }
 
-    pub fn widget(&self) -> mlua::Result<Option<Widget>> {
+    pub fn widget(
+        &self,
+        roster: &[PluginStatus],
+    ) -> mlua::Result<Option<Widget>> {
+        self.capabilities.roster.replace(roster.to_vec());
         let Some(view) = self.module.get::<Option<Function>>("widget")? else {
             return Ok(None);
         };
@@ -289,6 +330,34 @@ impl Plugin {
                 .map(String::from)
                 .collect()),
         }
+    }
+
+    fn declared_commands(
+        module: &Table,
+    ) -> mlua::Result<BTreeMap<String, CommandDeclaration>> {
+        let Some(commands) = module.get::<Option<Table>>("commands")? else {
+            return Ok(BTreeMap::new());
+        };
+        let mut declared = BTreeMap::new();
+        let mut bound = BTreeMap::new();
+        for pair in commands.pairs::<String, Table>() {
+            let (name, command) = pair?;
+            let key = match command.get::<Option<String>>("key")? {
+                Some(text) => Some(command_key(&name, &text)?),
+                None => None,
+            };
+            if let Some(key) = key
+                && let Some(other) = bound.insert(key, name.clone())
+            {
+                return Err(mlua::Error::runtime(format!(
+                    "commands {other} and {name} both bind {key}"
+                )));
+            }
+            let help = command.get::<Option<String>>("help")?;
+            let help = help.unwrap_or_default();
+            declared.insert(name, CommandDeclaration { help, key });
+        }
+        Ok(declared)
     }
 
     fn install_settings(
@@ -394,6 +463,8 @@ struct PluginCapabilities {
     files: FileAccess,
     state: RefCell<JsonTable>,
     pending_files: RefCell<PendingFiles>,
+    roster: RefCell<Vec<PluginStatus>>,
+    plugin_requests: RefCell<Vec<PluginRequest>>,
 }
 
 impl PluginCapabilities {
@@ -408,11 +479,17 @@ impl PluginCapabilities {
         state.set("get", self.bind(lua, Self::get_state)?)?;
         state.set("set", self.bind(lua, Self::set_state)?)?;
 
+        let plugins = lua.create_table()?;
+        plugins.set("list", self.bind(lua, Self::list_plugins)?)?;
+        plugins.set("enable", self.bind(lua, Self::enable_plugin)?)?;
+        plugins.set("configure", self.bind(lua, Self::configure_plugin)?)?;
+
         let coroutine: Table = lua.globals().get("coroutine")?;
         let yield_request: Function = coroutine.get("yield")?;
         let api = lua.create_table()?;
         api.set("files", files)?;
         api.set("state", state)?;
+        api.set("plugins", plugins)?;
         for request in ["ask", "choose", "open"] {
             api.set(request, yield_request.bind(request)?)?;
         }
@@ -471,6 +548,39 @@ impl PluginCapabilities {
         Ok(true)
     }
 
+    fn list_plugins(&self, lua: &Lua, _: ()) -> mlua::Result<Value> {
+        lua.to_value_with(&*self.roster.borrow(), JSON_TO_LUA)
+    }
+
+    fn enable_plugin(
+        &self,
+        _: &Lua,
+        (plugin, enabled): (String, bool),
+    ) -> mlua::Result<()> {
+        self.request_for(PluginRequest::Enable { plugin, enabled })
+    }
+
+    fn configure_plugin(&self, _: &Lua, plugin: String) -> mlua::Result<()> {
+        self.request_for(PluginRequest::Configure { plugin })
+    }
+
+    fn request_for(&self, request: PluginRequest) -> mlua::Result<()> {
+        let (PluginRequest::Enable { plugin, .. }
+        | PluginRequest::Configure { plugin }) = &request;
+        if !self
+            .roster
+            .borrow()
+            .iter()
+            .any(|status| &status.name == plugin)
+        {
+            return Err(mlua::Error::runtime(format!(
+                "no plugin named {plugin}"
+            )));
+        }
+        self.plugin_requests.borrow_mut().push(request);
+        Ok(())
+    }
+
     fn get_state(&self, lua: &Lua, key: String) -> mlua::Result<Value> {
         match self.state.borrow().get(&key) {
             Some(value) => lua.to_value_with(value, JSON_TO_LUA),
@@ -499,5 +609,20 @@ impl PluginCapabilities {
             true => Ok(path.under(self.files.root())),
             false => self.files.existing(&path),
         }
+    }
+}
+
+fn command_key(name: &str, text: &str) -> mlua::Result<char> {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(key), None)
+            if (key.is_alphanumeric() || key.is_ascii_punctuation())
+                && !RESERVED_KEYS.contains(key) =>
+        {
+            Ok(key)
+        }
+        _ => Err(mlua::Error::runtime(format!(
+            "command {name}: key {text:?} must be one character, not one of {RESERVED_KEYS}"
+        ))),
     }
 }

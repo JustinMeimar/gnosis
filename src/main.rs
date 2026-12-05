@@ -17,7 +17,7 @@ use data_file::DataFile;
 use editor::Editor;
 use environment::{Config, Environment};
 use host::{Entrypoint, PluginSource};
-use session::{PluginCommand, Runner, Session};
+use session::{PluginCommand, PluginEntry, Runner, Session};
 use std::error::Error;
 use std::process::ExitCode;
 use tui::{BrowseExit, Browser, Screen};
@@ -48,7 +48,7 @@ fn run() -> Fallible<()> {
     let mut console = Console::new(editor);
     let output = match command {
         CliCommand::Tick => {
-            session.start_due()?;
+            session.start_due(&mut console)?;
             for line in session.error_lines() {
                 eprintln!("{line}");
             }
@@ -71,6 +71,14 @@ fn run() -> Fallible<()> {
             let index = session.find(&plugin)?;
             session.edit_settings(index, &mut console)?;
             session.error_lines()
+        }
+        CliCommand::Enable { plugin } => {
+            session.set_enabled(&plugin, true)?;
+            session.error_lines()
+        }
+        CliCommand::Disable { plugin } => {
+            session.set_enabled(&plugin, false)?;
+            Vec::new()
         }
         CliCommand::Config => {
             session.edit_config(&mut console)?;
@@ -115,7 +123,10 @@ fn gather(environment: &Environment) -> Fallible<Session> {
     let runner = Runner::new(vault, runs, Local::now());
     let mut entries = Vec::new();
     for source in PluginSource::discover(&config_dir.join("plugins"))? {
-        entries.push(runner.load(&source)?);
+        entries.push(match config.disabled.contains(&source.name) {
+            true => PluginEntry::disabled(&source),
+            false => runner.load(&source)?,
+        });
     }
     Ok(Session::new(config_file, runner, entries))
 }

@@ -34,6 +34,11 @@ impl DataFile {
         Ok(fs::write(&self.path, serde_json::to_string_pretty(value)?)?)
     }
 
+    pub fn write_text(&self, text: &str) -> io::Result<()> {
+        self.create_parent()?;
+        fs::write(&self.path, text)
+    }
+
     pub fn create_new(&self, text: &str) -> io::Result<()> {
         self.create_parent()?;
         match fs::OpenOptions::new()

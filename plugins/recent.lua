@@ -72,7 +72,7 @@ return {
         return paths(recent(g, tonumber(count)))
       end,
     },
-    open = { help = "choose a recent note and open it", run = pick },
+    open = { help = "choose a recent note and open it", key = "o", run = pick },
   },
 
   widget = function(g)

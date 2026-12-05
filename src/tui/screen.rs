@@ -1,7 +1,8 @@
 use crate::editor::Editor;
+use crate::host::RESERVED_KEYS;
 use crate::session::{Conversation, UserReply};
 use crate::tui::dashboard::{self, Direction};
-use crate::tui::tile::{DashboardTile, TileLook, TileOwner};
+use crate::tui::tile::{DashboardTile, TileLook};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::crossterm::{execute, terminal};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -20,18 +21,20 @@ const PULSE_MILLIS: u128 = 1600;
 const FOCUS: Color = Color::Rgb(255, 215, 60);
 
 pub enum BrowseAction {
-    Focus { tile: TileOwner, cursor: usize },
+    Focus { entry: usize, cursor: usize },
     Enter,
+    Command(String),
     Config,
     Quit,
 }
 
 /// Everything the browse screen shows: the tiles, which one has
-/// focus, and the row `cursor` within it.
+/// focus, the row `cursor` within it, and the keys its plugin binds.
 pub struct BrowseView<'a> {
     pub tiles: &'a [DashboardTile],
-    pub focus: TileOwner,
+    pub focus: Option<usize>,
     pub cursor: usize,
+    pub keys: &'a [(char, String)],
 }
 
 pub struct Screen {
@@ -169,10 +172,15 @@ impl BrowseView<'_> {
             KeyCode::Enter => Some(BrowseAction::Enter),
             KeyCode::Char('c') => Some(BrowseAction::Config),
             KeyCode::Char('q') | KeyCode::Esc => Some(BrowseAction::Quit),
+            KeyCode::Char(pressed) if !RESERVED_KEYS.contains(pressed) => {
+                let (_, command) =
+                    self.keys.iter().find(|(key, _)| *key == pressed)?;
+                Some(BrowseAction::Command(command.clone()))
+            }
             code => {
-                let (tile, cursor) =
+                let (entry, cursor) =
                     self.focus_move(direction(code)?, placed)?;
-                Some(BrowseAction::Focus { tile, cursor })
+                Some(BrowseAction::Focus { entry, cursor })
             }
         }
     }
@@ -184,18 +192,18 @@ impl BrowseView<'_> {
         &self,
         toward: Direction,
         placed: &[Rect],
-    ) -> Option<(TileOwner, usize)> {
+    ) -> Option<(usize, usize)> {
         let from = self
             .tiles
             .iter()
-            .position(|tile| tile.owner == self.focus)?;
+            .position(|tile| Some(tile.entry) == self.focus)?;
         let rows = self.tiles[from].widget.entries().len();
         match toward {
             Direction::Down if self.cursor + 1 < rows => {
-                return Some((self.focus, self.cursor + 1));
+                return Some((self.tiles[from].entry, self.cursor + 1));
             }
             Direction::Up if self.cursor > 0 => {
-                return Some((self.focus, self.cursor - 1));
+                return Some((self.tiles[from].entry, self.cursor - 1));
             }
             _ => {}
         }
@@ -204,7 +212,7 @@ impl BrowseView<'_> {
             Direction::Up => tile.widget.entries().len().saturating_sub(1),
             _ => 0,
         };
-        Some((tile.owner, cursor))
+        Some((tile.entry, cursor))
     }
 
     fn render(&self, frame: &mut Frame, glow: Color) -> Vec<Rect> {
@@ -216,7 +224,7 @@ impl BrowseView<'_> {
             self.tiles.iter().map(DashboardTile::size).collect();
         let placed = dashboard::arrange(&sizes, body);
         for (tile, rect) in self.tiles.iter().zip(&placed) {
-            let look = match tile.owner == self.focus {
+            let look = match Some(tile.entry) == self.focus {
                 true => TileLook {
                     border: Style::new().fg(FOCUS),
                     cursor: Some(self.cursor),
@@ -230,8 +238,15 @@ impl BrowseView<'_> {
             };
             tile.render(*rect, buf, &look);
         }
-        Paragraph::new("gnosis · hjkl move · enter select · c config · q quit")
-            .render(footer, buf);
+        let bound = self
+            .keys
+            .iter()
+            .map(|(key, command)| format!(" · {key} {command}"));
+        Paragraph::new(format!(
+            "gnosis · hjkl move · enter select{} · c config · q quit",
+            bound.collect::<String>()
+        ))
+        .render(footer, buf);
         placed
     }
 }

@@ -22,16 +22,9 @@ const SHADES: [Color; 5] = [
     Color::Rgb(57, 211, 83),
 ];
 
-/// Where a tile comes from: gnosis's own plugin list, or the
-/// widget of the plugin entry at this index.
-#[derive(Clone, Copy, PartialEq)]
-pub enum TileOwner {
-    PluginList,
-    Plugin(usize),
-}
-
+/// The widget of the plugin entry at index `entry`.
 pub struct DashboardTile {
-    pub owner: TileOwner,
+    pub entry: usize,
     pub widget: Widget,
 }
 

@@ -66,7 +66,7 @@ return {
   run = review,
 
   commands = {
-    quiz = { help = "review due cards now", run = review },
+    quiz = { help = "review due cards now", key = "r", run = review },
     due = {
       help = "list questions due today",
       run = function(g)

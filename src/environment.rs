@@ -1,5 +1,6 @@
 use crate::Fallible;
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,10 +8,32 @@ use std::path::{Path, PathBuf};
 #[derive(Deserialize, Default)]
 pub struct Config {
     vault: Option<PathBuf>,
+    #[serde(default)]
+    pub disabled: BTreeSet<String>,
 }
 
 impl Config {
-    pub const TEMPLATE: &str = "# vault = \"~/notes\"\n";
+    pub const TEMPLATE: &str = "# vault = \"~/notes\"\n# disabled = []\n";
+
+    /// The config text with `plugin` added to or removed from
+    /// `disabled`, keeping the rest of the file as written.
+    pub fn with_plugin_enabled(
+        text: &str,
+        plugin: &str,
+        enabled: bool,
+    ) -> Fallible<String> {
+        let mut document: toml_edit::DocumentMut = text.parse()?;
+        let disabled = document
+            .entry("disabled")
+            .or_insert_with(|| toml_edit::Array::new().into())
+            .as_array_mut()
+            .ok_or("config: disabled must be a list of plugin names")?;
+        disabled.retain(|name| name.as_str() != Some(plugin));
+        if !enabled {
+            disabled.push(plugin);
+        }
+        Ok(document.to_string())
+    }
 
     pub fn parse(text: Option<String>) -> Fallible<Config> {
         match text {

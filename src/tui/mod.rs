@@ -5,11 +5,10 @@ mod tile;
 pub use screen::Screen;
 
 use crate::Fallible;
-use crate::host::Entrypoint;
+use crate::host::{Entrypoint, PluginState};
 use crate::session::{PluginEntry, Session};
-use crate::widget::{ListEntry, RowMark, Widget, WidgetView};
 use screen::{BrowseAction, BrowseView};
-use tile::{DashboardTile, TileOwner};
+use tile::DashboardTile;
 
 pub enum BrowseExit {
     Quit,
@@ -17,13 +16,13 @@ pub enum BrowseExit {
 }
 
 /// The interactive front end over a Session: one dashboard of
-/// tiles, gnosis's plugin list among them. Editing the global
-/// config ends the browse with `Restart` so the caller gathers a
-/// fresh session.
+/// plugin widgets, with focus on a row of one of them. Editing the
+/// global config ends the browse with `Restart` so the caller
+/// gathers a fresh session.
 pub struct Browser<'a> {
     screen: &'a mut Screen,
     session: Session,
-    focus: TileOwner,
+    focus: Option<usize>,
     cursor: usize,
 }
 
@@ -32,98 +31,81 @@ impl Browser<'_> {
         Browser {
             screen,
             session,
-            focus: TileOwner::PluginList,
+            focus: None,
             cursor: 0,
         }
     }
 
     pub fn browse(&mut self) -> Fallible<BrowseExit> {
-        self.session.start_due()?;
+        self.session.start_due(self.screen)?;
         self.session.refresh_widgets();
         loop {
             let tiles = Self::tiles(self.session.entries());
-            if !tiles.iter().any(|tile| tile.owner == self.focus) {
-                self.focus = TileOwner::PluginList;
+            if !tiles.iter().any(|tile| Some(tile.entry) == self.focus) {
+                self.focus = tiles.first().map(|tile| tile.entry);
                 self.cursor = 0;
             }
+            let keys = match self.focus {
+                Some(index) => self.session.entries()[index].key_bindings(),
+                None => Vec::new(),
+            };
             let view = BrowseView {
                 tiles: &tiles,
                 focus: self.focus,
                 cursor: self.cursor,
+                keys: &keys,
             };
-            match self.screen.browse(&view)? {
-                BrowseAction::Quit => return Ok(BrowseExit::Quit),
-                BrowseAction::Focus { tile, cursor } => {
-                    self.focus = tile;
-                    self.cursor = cursor;
-                }
-                BrowseAction::Enter => match self.focus {
-                    TileOwner::PluginList => self.configure()?,
-                    TileOwner::Plugin(index) => self.activate(index),
-                },
-                BrowseAction::Config => {
+            match (self.screen.browse(&view)?, self.focus) {
+                (BrowseAction::Quit, _) => return Ok(BrowseExit::Quit),
+                (BrowseAction::Config, _) => {
                     self.session.edit_config(self.screen)?;
                     return Ok(BrowseExit::Restart);
                 }
+                (BrowseAction::Focus { entry, cursor }, _) => {
+                    self.focus = Some(entry);
+                    self.cursor = cursor;
+                }
+                (BrowseAction::Enter, Some(index)) => self.activate(index),
+                (BrowseAction::Command(name), Some(index)) => {
+                    self.run_command(index, name)
+                }
+                (BrowseAction::Enter | BrowseAction::Command(_), None) => {}
             }
         }
     }
 
     fn tiles(entries: &[PluginEntry]) -> Vec<DashboardTile> {
-        let plugin_list = DashboardTile {
-            owner: TileOwner::PluginList,
-            widget: Self::plugin_list(entries),
-        };
-        let widgets =
-            entries
-                .iter()
-                .enumerate()
-                .filter_map(|(index, entry)| {
-                    Some(DashboardTile {
-                        owner: TileOwner::Plugin(index),
-                        widget: entry.panel()?,
-                    })
-                });
-        std::iter::once(plugin_list).chain(widgets).collect()
-    }
-
-    fn plugin_list(entries: &[PluginEntry]) -> Widget {
-        let items = entries
+        entries
             .iter()
-            .map(|entry| ListEntry::Labeled {
-                text: entry.name().to_string(),
-                value: None,
-                mark: match (entry.is_broken(), entry.is_waiting()) {
-                    (true, _) => Some(RowMark::Error),
-                    (false, true) => Some(RowMark::Attention),
-                    (false, false) => None,
-                },
+            .enumerate()
+            .filter_map(|(entry, plugin)| {
+                Some(DashboardTile {
+                    entry,
+                    widget: plugin.panel()?,
+                })
             })
-            .collect();
-        Widget {
-            title: "plugins".into(),
-            view: WidgetView::List { items },
-        }
-    }
-
-    fn configure(&mut self) -> Fallible<()> {
-        if self.cursor < self.session.entries().len() {
-            self.session.edit_settings(self.cursor, self.screen)?;
-            self.session.refresh_widgets();
-        }
-        Ok(())
+            .collect()
     }
 
     /// Enter on a plugin's tile continues its waiting scheduled run,
     /// or else activates the row under the cursor. Failures land on
     /// the entry and show on its tile.
     fn activate(&mut self, index: usize) {
-        let entrypoint = match self.session.entries()[index].is_waiting() {
-            true => Entrypoint::Run,
-            false => Entrypoint::Activate {
+        let entrypoint = match self.session.entries()[index].state() {
+            PluginState::Waiting => Entrypoint::Run,
+            _ => Entrypoint::Activate {
                 item: self.focused_value(index),
             },
         };
+        _ = self.session.launch(index, entrypoint, self.screen);
+        self.session.refresh_widgets();
+    }
+
+    /// A bound key runs its command with the focused row's value as
+    /// the first argument, as `gnosis -- <plugin> <command> <value>`.
+    fn run_command(&mut self, index: usize, name: String) {
+        let args = self.focused_value(index).into_iter().collect();
+        let entrypoint = Entrypoint::Command { name, args };
         _ = self.session.launch(index, entrypoint, self.screen);
         self.session.refresh_widgets();
     }

@@ -16,7 +16,7 @@ struct Cli {
 pub enum CliCommand {
     /// Complete due plugin runs that need no input
     Tick,
-    /// List plugins and whether they are due or broken
+    /// List plugins and whether they are due, broken or disabled
     Plugins,
     /// Run a plugin's scheduled `run` now
     Run { plugin: String },
@@ -30,6 +30,10 @@ pub enum CliCommand {
     Widget { plugin: String },
     /// Edit a plugin's settings in $EDITOR
     Settings { plugin: String },
+    /// Load a plugin again, removing it from the config's `disabled`
+    Enable { plugin: String },
+    /// Stop loading a plugin, adding it to the config's `disabled`
+    Disable { plugin: String },
     /// Edit the gnosis config in $EDITOR
     Config,
     #[command(external_subcommand)]

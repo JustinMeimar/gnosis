@@ -2,7 +2,8 @@ use crate::Fallible;
 use crate::data_file::DataFile;
 use crate::environment::Config;
 use crate::host::{
-    Entrypoint, JsonTable, Plugin, PluginRun, PluginSource, RunStep,
+    CommandDeclaration, Entrypoint, JsonTable, Plugin, PluginRequest,
+    PluginRun, PluginSource, PluginState, PluginStatus, RunStep,
 };
 use crate::schedule::RunLog;
 use crate::vault::Vault;
@@ -10,6 +11,7 @@ use crate::widget::Widget;
 use chrono::{DateTime, Local};
 use std::collections::BTreeMap;
 use std::io;
+use std::mem;
 use std::path::{Path, PathBuf};
 
 pub enum UserReply {
@@ -45,16 +47,22 @@ pub enum RunOutcome {
 /// Drives plugin runs and commits their results: writes created
 /// files, saves plugin state, and records completed scheduled runs
 /// in the RunLog. Holds a single `now` so one invocation sees one
-/// time.
+/// time, and the plugin roster runs see through `g.plugins`.
 pub struct Runner {
     vault: Vault,
     runs: RunLog,
     now: DateTime<Local>,
+    roster: Vec<PluginStatus>,
 }
 
 impl Runner {
     pub fn new(vault: Vault, runs: RunLog, now: DateTime<Local>) -> Runner {
-        Runner { vault, runs, now }
+        Runner {
+            vault,
+            runs,
+            now,
+            roster: Vec::new(),
+        }
     }
 
     pub fn load(&self, source: &PluginSource) -> Fallible<PluginEntry> {
@@ -77,7 +85,7 @@ impl Runner {
         plugin: &Plugin,
         entrypoint: &Entrypoint,
     ) -> Fallible<Option<SuspendedRun>> {
-        let Some(mut run) = plugin.start(entrypoint)? else {
+        let Some(mut run) = plugin.start(entrypoint, &self.roster)? else {
             return Ok(None);
         };
         let step = self.advance(plugin, &mut run, None)?;
@@ -158,15 +166,33 @@ impl SuspendedRun {
     }
 }
 
-/// One discovered plugin: loaded or broken, plus a scheduled run
-/// that is due and waiting on the user, and its latest widget.
+/// One discovered plugin and how far it got.
 pub struct PluginEntry {
     name: String,
     source: PathBuf,
-    plugin: Option<Plugin>,
-    waiting: Option<SuspendedRun>,
-    error: Option<String>,
+    load: PluginLoad,
+}
+
+enum PluginLoad {
+    Disabled,
+    Broken(String),
+    Loaded(Box<LoadedPlugin>),
+}
+
+/// A plugin that loaded, the state of its latest run, and its
+/// latest widget.
+struct LoadedPlugin {
+    plugin: Plugin,
+    run: RunState,
     widget: Option<Widget>,
+}
+
+/// `Waiting` holds a scheduled run that is due and paused on the
+/// user; `Failed` holds the error of the last run.
+enum RunState {
+    Idle,
+    Waiting(SuspendedRun),
+    Failed(String),
 }
 
 impl PluginEntry {
@@ -175,17 +201,26 @@ impl PluginEntry {
         vault_root: &Path,
         state: JsonTable,
     ) -> PluginEntry {
-        let (plugin, error) = match Plugin::load(source, vault_root, state) {
-            Ok(plugin) => (Some(plugin), None),
-            Err(error) => (None, Some(error.to_string())),
+        let load = match Plugin::load(source, vault_root, state) {
+            Ok(plugin) => PluginLoad::Loaded(Box::new(LoadedPlugin {
+                plugin,
+                run: RunState::Idle,
+                widget: None,
+            })),
+            Err(error) => PluginLoad::Broken(error.to_string()),
         };
         PluginEntry {
             name: source.name.clone(),
             source: source.path.clone(),
-            plugin,
-            waiting: None,
-            error,
-            widget: None,
+            load,
+        }
+    }
+
+    pub fn disabled(source: &PluginSource) -> PluginEntry {
+        PluginEntry {
+            name: source.name.clone(),
+            source: source.path.clone(),
+            load: PluginLoad::Disabled,
         }
     }
 
@@ -193,112 +228,200 @@ impl PluginEntry {
         &self.name
     }
 
-    pub fn is_waiting(&self) -> bool {
-        self.waiting.is_some()
+    pub fn state(&self) -> PluginState {
+        let broken = |error: &String| PluginState::Broken {
+            error: error.clone(),
+        };
+        match &self.load {
+            PluginLoad::Disabled => PluginState::Disabled,
+            PluginLoad::Broken(error) => broken(error),
+            PluginLoad::Loaded(loaded) => match &loaded.run {
+                RunState::Idle => PluginState::Ready,
+                RunState::Waiting(_) => PluginState::Waiting,
+                RunState::Failed(error) => broken(error),
+            },
+        }
     }
 
-    pub fn is_broken(&self) -> bool {
-        self.error.is_some()
+    fn status(&self) -> PluginStatus {
+        PluginStatus {
+            name: self.name.clone(),
+            state: self.state(),
+        }
     }
 
-    /// The widget to show: the last error if the plugin is broken.
-    pub fn panel(&self) -> Option<Widget> {
-        match &self.error {
-            Some(error) => Some(Widget::error(&self.name, error)),
-            None => self.widget.clone(),
+    fn is_enabled(&self) -> bool {
+        !matches!(self.load, PluginLoad::Disabled)
+    }
+
+    fn plugin(&self) -> Option<&Plugin> {
+        match &self.load {
+            PluginLoad::Loaded(loaded) => Some(&loaded.plugin),
+            _ => None,
+        }
+    }
+
+    fn loaded(&self) -> Fallible<&Plugin> {
+        match &self.load {
+            PluginLoad::Loaded(loaded) => Ok(&loaded.plugin),
+            PluginLoad::Broken(error) => {
+                Err(format!("{}: {error}", self.name).into())
+            }
+            PluginLoad::Disabled => {
+                Err(format!("{} is disabled", self.name).into())
+            }
+        }
+    }
+
+    fn error(&self) -> Option<String> {
+        match self.state() {
+            PluginState::Broken { error } => Some(error),
+            _ => None,
         }
     }
 
     fn error_line(&self) -> Option<String> {
-        self.error
-            .as_ref()
+        self.error()
             .map(|error| format!("{}: {error}", self.name))
     }
 
-    fn loaded(&self) -> Fallible<&Plugin> {
-        match &self.plugin {
-            Some(plugin) => Ok(plugin),
-            None => Err(self.error_line().unwrap_or_default().into()),
+    fn take_plugin_requests(&self) -> Vec<PluginRequest> {
+        self.plugin()
+            .map(Plugin::take_plugin_requests)
+            .unwrap_or_default()
+    }
+
+    /// The commands bound to keys, which run on the focused row of
+    /// this entry's widget.
+    pub fn key_bindings(&self) -> Vec<(char, String)> {
+        let Some(plugin) = self.plugin() else {
+            return Vec::new();
+        };
+        plugin
+            .commands()
+            .iter()
+            .filter_map(|(name, declaration)| {
+                Some((declaration.key?, name.clone()))
+            })
+            .collect()
+    }
+
+    /// The widget to show: the error if the plugin is broken.
+    pub fn panel(&self) -> Option<Widget> {
+        match (&self.load, self.error()) {
+            (_, Some(error)) => Some(Widget::error(&self.name, &error)),
+            (PluginLoad::Loaded(loaded), None) => loaded.widget.clone(),
+            _ => None,
         }
     }
 
     fn start_if_due(&mut self, runner: &mut Runner) -> Fallible<()> {
-        let Some(plugin) = &self.plugin else {
+        let PluginLoad::Loaded(loaded) = &mut self.load else {
             return Ok(());
         };
-        if !runner.is_due(&self.name, plugin) {
+        if matches!(loaded.run, RunState::Waiting(_))
+            || !runner.is_due(&self.name, &loaded.plugin)
+        {
             return Ok(());
         }
-        match runner.start(plugin, &Entrypoint::Run) {
+        match runner.start(&loaded.plugin, &Entrypoint::Run) {
             Ok(
                 None
                 | Some(SuspendedRun {
                     step: RunStep::Done(_),
                     ..
                 }),
-            ) => runner.finish(&self.name, plugin, &Entrypoint::Run)?,
-            Ok(Some(suspended)) => self.waiting = Some(suspended),
-            Err(error) => self.error = Some(error.to_string()),
+            ) => runner.finish(&self.name, &loaded.plugin, &Entrypoint::Run)?,
+            Ok(Some(suspended)) => loaded.run = RunState::Waiting(suspended),
+            Err(error) => loaded.run = RunState::Failed(error.to_string()),
         }
         Ok(())
     }
 
-    /// Runs an entrypoint to completion, resuming a waiting
-    /// scheduled run for `Run`. A failure is kept as the entry's
-    /// error so the dashboard shows it, and also returned.
     fn launch(
         &mut self,
         entrypoint: Entrypoint,
         runner: &mut Runner,
         conversation: &mut impl Conversation,
     ) -> Fallible<RunOutcome> {
-        let outcome = self.try_launch(&entrypoint, runner, conversation);
-        self.error = outcome.as_ref().err().map(ToString::to_string);
-        outcome
+        self.loaded()?;
+        let PluginLoad::Loaded(loaded) = &mut self.load else {
+            unreachable!("loaded() checked the plugin loaded");
+        };
+        loaded.launch(&self.name, &entrypoint, runner, conversation)
     }
 
-    fn try_launch(
-        &mut self,
-        entrypoint: &Entrypoint,
-        runner: &mut Runner,
-        conversation: &mut impl Conversation,
-    ) -> Fallible<RunOutcome> {
-        let waiting = match entrypoint {
-            Entrypoint::Run => self.waiting.take(),
-            _ => None,
-        };
-        let plugin = self.loaded()?;
-        let suspended = match waiting {
-            Some(suspended) => Some(suspended),
-            None => runner.start(plugin, entrypoint)?,
-        };
-        let outcome = match suspended {
-            Some(suspended) => {
-                suspended.converse(&self.name, plugin, runner, conversation)?
-            }
-            None => RunOutcome::Completed(Vec::new()),
-        };
-        if let RunOutcome::Completed(_) = outcome {
-            runner.finish(&self.name, plugin, entrypoint)?;
-        }
-        Ok(outcome)
-    }
-
-    fn refresh_widget(&mut self) {
-        if let Some(plugin) = &self.plugin {
-            self.widget = plugin.widget().unwrap_or_else(|error| {
-                Some(Widget::error(&self.name, &error))
-            });
+    fn refresh_widget(&mut self, roster: &[PluginStatus]) {
+        if let PluginLoad::Loaded(loaded) = &mut self.load {
+            loaded.widget =
+                loaded.plugin.widget(roster).unwrap_or_else(|error| {
+                    Some(Widget::error(&self.name, &error))
+                });
         }
     }
 
     fn settings_seed(&self) -> Fallible<String> {
-        match self.plugin.as_ref().map(Plugin::settings) {
+        match self.plugin().map(Plugin::settings) {
             Some(settings) if !settings.is_empty() => {
                 Ok(toml::to_string(settings)?)
             }
             _ => Ok(format!("# {} declares no settings\n", self.name)),
         }
+    }
+}
+
+impl LoadedPlugin {
+    /// Runs an entrypoint to completion, resuming the waiting
+    /// scheduled run for `Run`. A failure becomes the run state so
+    /// the dashboard shows it, and is also returned.
+    fn launch(
+        &mut self,
+        name: &str,
+        entrypoint: &Entrypoint,
+        runner: &mut Runner,
+        conversation: &mut impl Conversation,
+    ) -> Fallible<RunOutcome> {
+        let resumed =
+            match (entrypoint, mem::replace(&mut self.run, RunState::Idle)) {
+                (Entrypoint::Run, RunState::Waiting(suspended)) => {
+                    Some(suspended)
+                }
+                (_, RunState::Waiting(suspended)) => {
+                    self.run = RunState::Waiting(suspended);
+                    None
+                }
+                _ => None,
+            };
+        let outcome =
+            self.complete(name, resumed, entrypoint, runner, conversation);
+        if let Err(error) = &outcome {
+            self.run = RunState::Failed(error.to_string());
+        }
+        outcome
+    }
+
+    fn complete(
+        &self,
+        name: &str,
+        resumed: Option<SuspendedRun>,
+        entrypoint: &Entrypoint,
+        runner: &mut Runner,
+        conversation: &mut impl Conversation,
+    ) -> Fallible<RunOutcome> {
+        let suspended = match resumed {
+            Some(suspended) => Some(suspended),
+            None => runner.start(&self.plugin, entrypoint)?,
+        };
+        let outcome = match suspended {
+            Some(suspended) => {
+                suspended.converse(name, &self.plugin, runner, conversation)?
+            }
+            None => RunOutcome::Completed(Vec::new()),
+        };
+        if let RunOutcome::Completed(_) = outcome {
+            runner.finish(name, &self.plugin, entrypoint)?;
+        }
+        Ok(outcome)
     }
 }
 
@@ -342,9 +465,22 @@ impl Session {
 
     /// Completes due runs that need no input; ones that ask
     /// something wait on their entry until launched.
-    pub fn start_due(&mut self) -> Fallible<()> {
-        for entry in &mut self.entries {
+    pub fn start_due(
+        &mut self,
+        conversation: &mut impl Conversation,
+    ) -> Fallible<()> {
+        for index in 0..self.entries.len() {
+            self.sync_roster();
+            let entry = &mut self.entries[index];
             entry.start_if_due(&mut self.runner)?;
+            match entry.state() {
+                PluginState::Waiting => {}
+                PluginState::Ready => {
+                    let requests = entry.take_plugin_requests();
+                    self.fulfil(requests, conversation)?;
+                }
+                _ => _ = entry.take_plugin_requests(),
+            }
         }
         Ok(())
     }
@@ -366,14 +502,15 @@ impl Session {
         self.entries
             .iter()
             .map(|entry| {
-                let status = match (&entry.plugin, &entry.error) {
-                    (_, Some(error)) => format!("broken: {error}"),
-                    (Some(plugin), None)
-                        if self.runner.is_due(&entry.name, plugin) =>
-                    {
-                        "due".into()
-                    }
-                    _ => String::new(),
+                let due = entry.plugin().is_some_and(|plugin| {
+                    self.runner.is_due(&entry.name, plugin)
+                });
+                let status = match entry.state() {
+                    PluginState::Disabled => "disabled".into(),
+                    PluginState::Broken { error } => format!("broken: {error}"),
+                    PluginState::Waiting => "waiting".into(),
+                    PluginState::Ready if due => "due".into(),
+                    PluginState::Ready => String::new(),
                 };
                 format!("{:width$}  {status}", entry.name)
                     .trim_end()
@@ -388,7 +525,62 @@ impl Session {
         entrypoint: Entrypoint,
         conversation: &mut impl Conversation,
     ) -> Fallible<RunOutcome> {
-        self.entries[index].launch(entrypoint, &mut self.runner, conversation)
+        self.sync_roster();
+        let entry = &mut self.entries[index];
+        let outcome = entry.launch(entrypoint, &mut self.runner, conversation);
+        let requests = entry.take_plugin_requests();
+        if let Ok(RunOutcome::Completed(_)) = outcome {
+            self.fulfil(requests, conversation)?;
+        }
+        outcome
+    }
+
+    /// Records the choice in the config's `disabled` list and loads
+    /// or unloads the plugin to match.
+    pub fn set_enabled(&mut self, plugin: &str, enabled: bool) -> Fallible<()> {
+        let index = self.find(plugin)?;
+        let config = DataFile::new(self.config_file.clone());
+        let text = config.read_text()?.unwrap_or_default();
+        config.write_text(&Config::with_plugin_enabled(
+            &text, plugin, enabled,
+        )?)?;
+        if self.entries[index].is_enabled() != enabled {
+            self.reload(index, enabled)?;
+        }
+        Ok(())
+    }
+
+    fn fulfil(
+        &mut self,
+        requests: Vec<PluginRequest>,
+        conversation: &mut impl Conversation,
+    ) -> Fallible<()> {
+        for request in requests {
+            match request {
+                PluginRequest::Enable { plugin, enabled } => {
+                    self.set_enabled(&plugin, enabled)?
+                }
+                PluginRequest::Configure { plugin } => {
+                    let index = self.find(&plugin)?;
+                    self.edit_settings(index, conversation)?
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_roster(&mut self) {
+        self.runner.roster =
+            self.entries.iter().map(PluginEntry::status).collect();
+    }
+
+    fn reload(&mut self, index: usize, enabled: bool) -> Fallible<()> {
+        let source = PluginSource::read(&self.entries[index].source)?;
+        self.entries[index] = match enabled {
+            true => self.runner.load(&source)?,
+            false => PluginEntry::disabled(&source),
+        };
+        Ok(())
     }
 
     /// Like `launch`, by name, for the shell: an abort is an error.
@@ -411,12 +603,12 @@ impl Session {
         conversation: &mut impl Conversation,
     ) -> Fallible<Vec<String>> {
         let index = self.find(&command.plugin)?;
-        let commands = self.entries[index].loaded()?.commands()?;
+        let commands = self.entries[index].loaded()?.commands();
         let name = match command.command {
-            None => return Ok(usage(&command.plugin, &commands)),
+            None => return Ok(usage(&command.plugin, commands)),
             Some(name) if !commands.contains_key(&name) => {
                 let mut lines = vec![format!("no command named {name}")];
-                lines.extend(usage(&command.plugin, &commands));
+                lines.extend(usage(&command.plugin, commands));
                 return Err(lines.join("\n").into());
             }
             Some(name) => name,
@@ -429,13 +621,15 @@ impl Session {
     }
 
     pub fn widget(&mut self, index: usize) -> Option<Widget> {
-        self.entries[index].refresh_widget();
+        self.sync_roster();
+        self.entries[index].refresh_widget(&self.runner.roster);
         self.entries[index].panel()
     }
 
     pub fn refresh_widgets(&mut self) {
+        self.sync_roster();
         for entry in &mut self.entries {
-            entry.refresh_widget();
+            entry.refresh_widget(&self.runner.roster);
         }
     }
 
@@ -450,9 +644,7 @@ impl Session {
         let path = PluginSource::settings_path(&entry.source);
         DataFile::new(path.clone()).create_new(&entry.settings_seed()?)?;
         conversation.edit(&path)?;
-        let source = PluginSource::read(&entry.source)?;
-        self.entries[index] = self.runner.load(&source)?;
-        Ok(())
+        self.reload(index, self.entries[index].is_enabled())
     }
 
     pub fn edit_config(
@@ -465,16 +657,19 @@ impl Session {
     }
 }
 
-fn usage(plugin: &str, commands: &BTreeMap<String, String>) -> Vec<String> {
+fn usage(
+    plugin: &str,
+    commands: &BTreeMap<String, CommandDeclaration>,
+) -> Vec<String> {
     if commands.is_empty() {
         return vec![format!("{plugin} has no commands")];
     }
     let width = commands.keys().map(String::len).max().unwrap_or(0);
     let mut lines = vec![format!("usage: gnosis {plugin} <command>")];
-    lines.extend(
-        commands
-            .iter()
-            .map(|(name, help)| format!("  {name:width$}  {help}")),
-    );
+    lines.extend(commands.iter().map(|(name, declaration)| {
+        let key = declaration.key.map(|key| format!(" (key {key})"));
+        let help = &declaration.help;
+        format!("  {name:width$}  {help}{}", key.unwrap_or_default())
+    }));
     lines
 }
