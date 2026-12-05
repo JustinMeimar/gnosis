@@ -1,15 +1,13 @@
 use crate::editor::Editor;
 use crate::session::{Conversation, UserReply};
 use crate::tui::dashboard::{self, Direction};
-use crate::tui::tile::DashboardTile;
-use ratatui::buffer::Buffer;
+use crate::tui::tile::{DashboardTile, TileLook, TileOwner};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::crossterm::{execute, terminal};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{
-    Block, List, ListItem, ListState, Paragraph, StatefulWidget, Widget as _,
-    Wrap,
+    Block, List, ListState, Paragraph, StatefulWidget, Widget as _, Wrap,
 };
 use ratatui::{DefaultTerminal, Frame};
 use std::f64::consts::TAU;
@@ -19,37 +17,21 @@ use std::time::{Duration, Instant};
 
 const FRAME: Duration = Duration::from_millis(80);
 const PULSE_MILLIS: u128 = 1600;
-const LIST_WIDTH: u16 = 28;
 const FOCUS: Color = Color::Rgb(255, 215, 60);
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum FocusedPane {
-    Plugins,
-    Dashboard,
-}
-
 pub enum BrowseAction {
-    Select(usize),
-    SwitchPane,
+    Focus { tile: TileOwner, cursor: usize },
     Enter,
-    Settings,
     Config,
     Quit,
 }
 
-pub struct PluginRow<'a> {
-    pub name: &'a str,
-    pub waiting: bool,
-    pub broken: bool,
-}
-
-/// Everything the browse screen shows. `selected` is an entry
-/// index; in the dashboard pane it is the focused tile's entry.
+/// Everything the browse screen shows: the tiles, which one has
+/// focus, and the row `cursor` within it.
 pub struct BrowseView<'a> {
-    pub rows: &'a [PluginRow<'a>],
     pub tiles: &'a [DashboardTile],
-    pub selected: usize,
-    pub pane: FocusedPane,
+    pub focus: TileOwner,
+    pub cursor: usize,
 }
 
 pub struct Screen {
@@ -183,100 +165,73 @@ fn glow(elapsed: Duration) -> Color {
 
 impl BrowseView<'_> {
     fn action(&self, code: KeyCode, placed: &[Rect]) -> Option<BrowseAction> {
-        let last = self.rows.len().saturating_sub(1);
-        let target = match (self.pane, code) {
-            (_, KeyCode::Tab) => return Some(BrowseAction::SwitchPane),
-            (_, KeyCode::Enter) => return Some(BrowseAction::Enter),
-            (_, KeyCode::Char('e')) => return Some(BrowseAction::Settings),
-            (_, KeyCode::Char('c')) => return Some(BrowseAction::Config),
-            (_, KeyCode::Char('q') | KeyCode::Esc) => {
-                return Some(BrowseAction::Quit);
+        match code {
+            KeyCode::Enter => Some(BrowseAction::Enter),
+            KeyCode::Char('c') => Some(BrowseAction::Config),
+            KeyCode::Char('q') | KeyCode::Esc => Some(BrowseAction::Quit),
+            code => {
+                let (tile, cursor) =
+                    self.focus_move(direction(code)?, placed)?;
+                Some(BrowseAction::Focus { tile, cursor })
             }
-            (FocusedPane::Plugins, KeyCode::Up | KeyCode::Char('k')) => {
-                self.selected.saturating_sub(1)
-            }
-            (FocusedPane::Plugins, KeyCode::Down | KeyCode::Char('j')) => {
-                (self.selected + 1).min(last)
-            }
-            (FocusedPane::Dashboard, code) => {
-                let from = self.focused_tile()?;
-                let tile = dashboard::neighbor(placed, from, direction(code)?)?;
-                self.tiles[tile].entry
-            }
-            _ => return None,
-        };
-        (target != self.selected).then_some(BrowseAction::Select(target))
+        }
     }
 
-    fn focused_tile(&self) -> Option<usize> {
-        self.tiles
+    /// Up and down walk the focused list's rows first and cross to
+    /// the next tile at its edge, landing on the row nearest the
+    /// edge crossed.
+    fn focus_move(
+        &self,
+        toward: Direction,
+        placed: &[Rect],
+    ) -> Option<(TileOwner, usize)> {
+        let from = self
+            .tiles
             .iter()
-            .position(|tile| tile.entry == self.selected)
+            .position(|tile| tile.owner == self.focus)?;
+        let rows = self.tiles[from].widget.entries().len();
+        match toward {
+            Direction::Down if self.cursor + 1 < rows => {
+                return Some((self.focus, self.cursor + 1));
+            }
+            Direction::Up if self.cursor > 0 => {
+                return Some((self.focus, self.cursor - 1));
+            }
+            _ => {}
+        }
+        let tile = &self.tiles[dashboard::neighbor(placed, from, toward)?];
+        let cursor = match toward {
+            Direction::Up => tile.widget.entries().len().saturating_sub(1),
+            _ => 0,
+        };
+        Some((tile.owner, cursor))
     }
 
     fn render(&self, frame: &mut Frame, glow: Color) -> Vec<Rect> {
         let [body, footer] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1)])
                 .areas(frame.area());
-        let [list, side] = Layout::horizontal([
-            Constraint::Length(LIST_WIDTH),
-            Constraint::Fill(1),
-        ])
-        .areas(body);
         let buf = frame.buffer_mut();
-        self.render_plugin_list(list, buf, glow);
-        let placed = self.render_dashboard(side, buf);
-        let hints = match self.pane {
-            FocusedPane::Plugins => "tab dashboard · jk select · enter run",
-            FocusedPane::Dashboard => {
-                "tab plugins · hjkl move · enter activate"
-            }
-        };
-        Paragraph::new(format!(
-            "gnosis · {hints} · e settings · c config · q quit"
-        ))
-        .render(footer, buf);
-        placed
-    }
-
-    fn render_plugin_list(&self, area: Rect, buf: &mut Buffer, glow: Color) {
-        let items = self.rows.iter().map(|row| {
-            let (mark, style) = match (row.broken, row.waiting) {
-                (true, _) => ("✗ ", Style::new().fg(Color::Red)),
-                (false, true) => ("● ", Style::new().fg(glow)),
-                (false, false) => ("  ", Style::new()),
-            };
-            ListItem::new(format!("{mark}{}", row.name)).style(style)
-        });
-        let (border, highlight) = match self.pane {
-            FocusedPane::Plugins => (
-                Style::new().fg(FOCUS),
-                Style::new().add_modifier(Modifier::REVERSED),
-            ),
-            FocusedPane::Dashboard => {
-                (Style::new(), Style::new().add_modifier(Modifier::BOLD))
-            }
-        };
-        let list = List::new(items)
-            .block(Block::bordered().border_style(border).title("plugins"))
-            .highlight_style(highlight);
-        let mut state = ListState::default().with_selected(Some(self.selected));
-        StatefulWidget::render(list, area, buf, &mut state);
-    }
-
-    fn render_dashboard(&self, area: Rect, buf: &mut Buffer) -> Vec<Rect> {
         let sizes: Vec<_> =
             self.tiles.iter().map(DashboardTile::size).collect();
-        let placed = dashboard::arrange(&sizes, area);
+        let placed = dashboard::arrange(&sizes, body);
         for (tile, rect) in self.tiles.iter().zip(&placed) {
-            let border = match self.pane == FocusedPane::Dashboard
-                && tile.entry == self.selected
-            {
-                true => Style::new().fg(FOCUS),
-                false => Style::new(),
+            let look = match tile.owner == self.focus {
+                true => TileLook {
+                    border: Style::new().fg(FOCUS),
+                    cursor: Some(self.cursor),
+                    glow,
+                },
+                false => TileLook {
+                    border: Style::new(),
+                    cursor: None,
+                    glow,
+                },
             };
-            tile.render(*rect, buf, border);
+            tile.render(*rect, buf, &look);
         }
+        Paragraph::new("gnosis · hjkl move · enter select · c config · q quit")
+            .render(footer, buf);
         placed
     }
 }

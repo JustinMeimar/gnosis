@@ -57,7 +57,13 @@ local function pick(g)
 end
 
 return {
-  activate = pick,
+  activate = function(g, path)
+    if path then
+      g.open(path)
+    else
+      return pick(g)
+    end
+  end,
 
   commands = {
     list = {
@@ -73,7 +79,10 @@ return {
     local now = os.time()
     local items = {}
     for i, file in ipairs(recent(g)) do
-      items[i] = ("%4s  %s"):format(age(now - file.modified), abbreviate(file.path))
+      items[i] = {
+        text = ("%4s  %s"):format(age(now - file.modified), abbreviate(file.path)),
+        value = file.path,
+      }
     end
     return { kind = "list", title = "recent", items = items }
   end,

@@ -58,8 +58,9 @@ fn run() -> Fallible<()> {
         CliCommand::Run { plugin } => {
             session.invoke(&plugin, Entrypoint::Run, &mut console)?
         }
-        CliCommand::Activate { plugin } => {
-            session.invoke(&plugin, Entrypoint::Activate, &mut console)?
+        CliCommand::Activate { plugin, item } => {
+            let entrypoint = Entrypoint::Activate { item };
+            session.invoke(&plugin, entrypoint, &mut console)?
         }
         CliCommand::Widget { plugin } => {
             let index = session.find(&plugin)?;

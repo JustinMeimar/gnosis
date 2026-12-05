@@ -78,7 +78,8 @@ impl PluginSource {
 /// -------------------------------------------------------------
 /// A loaded Lua plugin in its own sandboxed interpreter. The
 /// module may declare `every`, `creates`, `run`, `widget`,
-/// `activate` (enter on its widget) and `commands`, and calls the global `settings { ... }` with its
+/// `activate` (enter on its widget, given the row under the cursor)
+/// and `commands`, and calls the global `settings { ... }` with its
 /// defaults to receive them merged with the user's overrides.
 /// Plugins never touch disk directly: reads go through
 /// FileAccess, and created files stay pending until gnosis
@@ -115,11 +116,12 @@ pub enum RunStep {
     Done(Vec<String>),
 }
 
-/// Which module function a run starts from: `run`, `activate`, or
-/// one of `commands`.
+/// Which module function a run starts from: `run`, `activate`
+/// (given the chosen list row's value, if any), or one of
+/// `commands`.
 pub enum Entrypoint {
     Run,
-    Activate,
+    Activate { item: Option<String> },
     Command { name: String, args: Vec<String> },
 }
 
@@ -209,7 +211,9 @@ impl Plugin {
     ) -> mlua::Result<Option<PluginRun>> {
         let (function, args) = match entrypoint {
             Entrypoint::Run => (self.module.get("run")?, Vec::new()),
-            Entrypoint::Activate => (self.module.get("activate")?, Vec::new()),
+            Entrypoint::Activate { item } => {
+                (self.module.get("activate")?, item.iter().cloned().collect())
+            }
             Entrypoint::Command { name, args } => {
                 let command = self
                     .module

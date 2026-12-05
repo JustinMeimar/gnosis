@@ -20,8 +20,12 @@ pub enum CliCommand {
     Plugins,
     /// Run a plugin's scheduled `run` now
     Run { plugin: String },
-    /// Do what enter does on a plugin's widget
-    Activate { plugin: String },
+    /// Do what enter does on a plugin's widget, optionally on the
+    /// list row with this value
+    Activate {
+        plugin: String,
+        item: Option<String>,
+    },
     /// Print a plugin's widget as JSON
     Widget { plugin: String },
     /// Edit a plugin's settings in $EDITOR
