@@ -1,0 +1,38 @@
+|=------------------------------------------------------------------=|
+
+                    .---===~ Gnosis ~===---.
+
+        A CLI personal-knowledge system for modern times.
+
+|=------------------------------------------------------------------=|
+ 
+
+--[ Table of Contents
+
+0 - Motivation
+0 - Overview
+1 - Benchmarks
+
+--[ Motivation
+
+
+
+--[ Ideas
+
+- AI agents do not touch your data, directly, EVER. An agent will write a
+  plugin for itself. The plugin can interface with the gnosis core api to
+  search, read, open, write, create files, etc. There is private storage for
+  every plugin separate from the knowledge database. Some plugins might create
+  files in the main knowledge base though. For example, consider a goals
+  plugin. It's only function is to create files in a `goals` directory in
+  your knowledge base automatically every day, week, month, year, etc. 
+
+  But back to the agents stuff: The plugin also exposes how an agent in the
+  CLI can interface with it. The Gnosis MCP will register any commands for
+  all plugins. This is for any plugin that needs an agent to explore files
+  and stuff I suppose. We aren't there quite yet. Most plugins are pure
+  software 1.0.
+
+- Don't reinvent the wheel. The implementation of `gnosis` is very small.
+  Setup your `$EDITOR`, your favourite file picker, and other CLI tools.
+  We are not going to burn tokens setting up a bunch of pretty shit.

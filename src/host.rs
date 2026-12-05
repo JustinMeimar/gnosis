@@ -1,0 +1,361 @@
+use crate::schedule::Cadence;
+use crate::vault::{FileAccess, VaultPath};
+use crate::widget::Widget;
+use mlua::{
+    ChunkMode, DeserializeOptions, FromLuaMulti, Function, HookTriggers,
+    IntoLuaMulti, Lua, LuaOptions, LuaSerdeExt, MultiValue, SerializeOptions,
+    StdLib, Table, Thread, ThreadStatus, Value, VmState,
+};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+pub type State = serde_json::Map<String, serde_json::Value>;
+type PendingFiles = BTreeMap<VaultPath, String>;
+
+const MEMORY_LIMIT: usize = 64 << 20;
+const INSTRUCTIONS_PER_TICK: u32 = 10_000;
+const TICKS_PER_CALL: u32 = 10_000;
+const LUA_TO_JSON: DeserializeOptions =
+    DeserializeOptions::new().encode_empty_tables_as_array(true);
+const JSON_TO_LUA: SerializeOptions = SerializeOptions::new()
+    .serialize_none_to_null(false)
+    .serialize_unit_to_null(false);
+const YIELDING_REQUEST: &str = "local yield = coroutine.yield
+return function(kind)
+  return function(text) return yield(kind, tostring(text)) end
+end";
+
+pub struct PluginSource {
+    pub name: String,
+    pub code: String,
+}
+
+impl PluginSource {
+    pub fn discover(dir: &Path) -> io::Result<Vec<PluginSource>> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut sources = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "lua")
+                && let Some(name) = path.file_stem()
+            {
+                let name = name.to_string_lossy().into_owned();
+                sources.push(PluginSource {
+                    name,
+                    code: fs::read_to_string(&path)?,
+                });
+            }
+        }
+        sources.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(sources)
+    }
+}
+
+/// [Gnosis Doc] `Plugin`
+/// -------------------------------------------------------------
+/// A loaded Lua plugin in its own sandboxed interpreter. The
+/// module may declare `every`, `creates`, `run` and `widget`.
+/// Plugins never touch disk directly: reads go through
+/// FileAccess, and created files stay pending until gnosis
+/// writes them.
+pub struct Plugin {
+    lua: Lua,
+    module: Table,
+    api: Table,
+    budget: InstructionBudget,
+    capabilities: Rc<Capabilities>,
+    cadence: Option<Cadence>,
+}
+
+/// One execution of a plugin's `run` function as a coroutine. It
+/// pauses at each `g.ask` or `g.open`, and can be aborted back to
+/// the state it started with.
+pub struct Run {
+    thread: Thread,
+    started: bool,
+    state_before: State,
+}
+
+pub enum Step {
+    Ask(String),
+    Open(PathBuf),
+    Done,
+}
+
+impl Plugin {
+    pub fn load(
+        source: &PluginSource,
+        vault_root: &Path,
+        state: State,
+    ) -> mlua::Result<Plugin> {
+        let lua = Self::sandboxed_lua()?;
+        let budget = InstructionBudget::install(&lua)?;
+        let module: Table = lua
+            .load(&source.code)
+            .set_name(format!("={}", source.name))
+            .set_mode(ChunkMode::Text)
+            .eval()?;
+        let cadence = match module.get::<Option<String>>("every")? {
+            Some(text) => Some(Cadence::parse(&text).ok_or_else(|| {
+                mlua::Error::runtime(format!("bad every: {text}"))
+            })?),
+            None => None,
+        };
+        let creatable_dir = match module.get::<Option<String>>("creates")? {
+            Some(dir) => {
+                Some(VaultPath::parse(&dir).map_err(mlua::Error::external)?)
+            }
+            None => None,
+        };
+        let capabilities = Rc::new(Capabilities {
+            files: FileAccess::new(vault_root.to_path_buf(), creatable_dir),
+            state: RefCell::new(state),
+            pending_files: RefCell::default(),
+        });
+        let api = capabilities.api_table(&lua)?;
+        Ok(Plugin {
+            lua,
+            module,
+            api,
+            budget,
+            capabilities,
+            cadence,
+        })
+    }
+
+    pub fn cadence(&self) -> Option<Cadence> {
+        self.cadence
+    }
+
+    pub fn state(&self) -> State {
+        self.capabilities.state.borrow().clone()
+    }
+
+    pub fn take_pending_files(&self) -> PendingFiles {
+        self.capabilities.pending_files.take()
+    }
+
+    pub fn start(&self) -> mlua::Result<Run> {
+        let run: Function = self.module.get("run")?;
+        Ok(Run {
+            thread: self.lua.create_thread(run)?,
+            started: false,
+            state_before: self.state(),
+        })
+    }
+
+    pub fn resume(
+        &self,
+        run: &mut Run,
+        answer: Option<String>,
+    ) -> mlua::Result<Step> {
+        self.budget.refill();
+        let yielded = match run.started {
+            true => run.thread.resume::<MultiValue>(answer),
+            false => {
+                run.started = true;
+                run.thread.resume::<MultiValue>(self.api.clone())
+            }
+        };
+        let step = yielded.and_then(|values| match run.thread.status() {
+            ThreadStatus::Resumable => self.requested_step(values),
+            _ => Ok(Step::Done),
+        });
+        if step.is_err() {
+            self.abort(run);
+        }
+        step
+    }
+
+    pub fn abort(&self, run: &Run) {
+        *self.capabilities.state.borrow_mut() = run.state_before.clone();
+        self.capabilities.pending_files.borrow_mut().clear();
+    }
+
+    pub fn widget(&self) -> mlua::Result<Option<Widget>> {
+        let Some(view) = self.module.get::<Option<Function>>("widget")? else {
+            return Ok(None);
+        };
+        self.budget.refill();
+        let value: Value = view.call(self.api.clone())?;
+        self.lua.from_value_with(value, LUA_TO_JSON).map(Some)
+    }
+
+    fn requested_step(&self, values: MultiValue) -> mlua::Result<Step> {
+        let (kind, text) =
+            <(String, String)>::from_lua_multi(values, &self.lua)?;
+        match kind.as_str() {
+            "ask" => Ok(Step::Ask(text)),
+            "open" => self
+                .capabilities
+                .openable(&text)
+                .map(Step::Open)
+                .map_err(mlua::Error::external),
+            _ => Err(mlua::Error::runtime(format!("unknown request: {kind}"))),
+        }
+    }
+
+    fn sandboxed_lua() -> mlua::Result<Lua> {
+        let libs = StdLib::COROUTINE
+            | StdLib::TABLE
+            | StdLib::STRING
+            | StdLib::UTF8
+            | StdLib::MATH
+            | StdLib::OS;
+        let lua = Lua::new_with(libs, LuaOptions::default())?;
+        lua.set_memory_limit(MEMORY_LIMIT)?;
+        let globals = lua.globals();
+        for name in ["dofile", "loadfile", "load", "print"] {
+            globals.raw_set(name, Value::Nil)?;
+        }
+        let os: Table = globals.get("os")?;
+        let clock_only_os = lua.create_table()?;
+        for name in ["time", "date", "clock", "difftime"] {
+            clock_only_os.set(name, os.get::<Value>(name)?)?;
+        }
+        globals.set("os", clock_only_os)?;
+        Ok(lua)
+    }
+}
+
+struct InstructionBudget {
+    ticks_left: Rc<Cell<u32>>,
+}
+
+impl InstructionBudget {
+    fn install(lua: &Lua) -> mlua::Result<InstructionBudget> {
+        let ticks_left = Rc::new(Cell::new(TICKS_PER_CALL));
+        let hook_ticks = ticks_left.clone();
+        let triggers =
+            HookTriggers::new().every_nth_instruction(INSTRUCTIONS_PER_TICK);
+        lua.set_global_hook(triggers, move |_, _| {
+            hook_ticks.set(hook_ticks.get().saturating_sub(1));
+            match hook_ticks.get() {
+                0 => Err(mlua::Error::runtime("instruction budget exhausted")),
+                _ => Ok(VmState::Continue),
+            }
+        })?;
+        Ok(InstructionBudget { ticks_left })
+    }
+
+    fn refill(&self) {
+        self.ticks_left.set(TICKS_PER_CALL);
+    }
+}
+
+/// The `g` table handed to plugins: `g.files`, `g.state`, `g.ask`
+/// and `g.open`. Owns the plugin's state and files it created but
+/// gnosis has not yet written.
+struct Capabilities {
+    files: FileAccess,
+    state: RefCell<State>,
+    pending_files: RefCell<PendingFiles>,
+}
+
+impl Capabilities {
+    fn api_table(self: &Rc<Self>, lua: &Lua) -> mlua::Result<Table> {
+        let files = lua.create_table()?;
+        files.set("list", self.bind(lua, Self::list_files)?)?;
+        files.set("read", self.bind(lua, Self::read_file)?)?;
+        files.set("create", self.bind(lua, Self::create_file)?)?;
+
+        let state = lua.create_table()?;
+        state.set("get", self.bind(lua, Self::get_state)?)?;
+        state.set("set", self.bind(lua, Self::set_state)?)?;
+
+        let request: Function =
+            lua.load(YIELDING_REQUEST).set_name("=gnosis").eval()?;
+        let api = lua.create_table()?;
+        api.set("files", files)?;
+        api.set("state", state)?;
+        api.set("ask", request.call::<Function>("ask")?)?;
+        api.set("open", request.call::<Function>("open")?)?;
+        Ok(api)
+    }
+
+    fn bind<A: FromLuaMulti + 'static, R: IntoLuaMulti + 'static>(
+        self: &Rc<Self>,
+        lua: &Lua,
+        method: fn(&Self, &Lua, A) -> mlua::Result<R>,
+    ) -> mlua::Result<Function> {
+        let capabilities = self.clone();
+        lua.create_function(move |lua, args| method(&capabilities, lua, args))
+    }
+
+    fn list_files(&self, _: &Lua, _: ()) -> mlua::Result<Vec<String>> {
+        let mut found: BTreeSet<VaultPath> = self
+            .files
+            .list()
+            .map_err(mlua::Error::external)?
+            .into_iter()
+            .collect();
+        found.extend(self.pending_files.borrow().keys().cloned());
+        Ok(found.iter().map(VaultPath::to_string).collect())
+    }
+
+    fn read_file(&self, _: &Lua, path: String) -> mlua::Result<String> {
+        let path = VaultPath::parse(&path).map_err(mlua::Error::external)?;
+        match self.pending_files.borrow().get(&path) {
+            Some(text) => Ok(text.clone()),
+            None => self.files.read(&path).map_err(mlua::Error::external),
+        }
+    }
+
+    fn create_file(
+        &self,
+        _: &Lua,
+        (path, text): (String, String),
+    ) -> mlua::Result<bool> {
+        let path = VaultPath::parse(&path).map_err(mlua::Error::external)?;
+        let creatable = self
+            .files
+            .is_creatable(&path)
+            .map_err(mlua::Error::external)?;
+        let mut pending = self.pending_files.borrow_mut();
+        if !creatable || pending.contains_key(&path) {
+            return Ok(false);
+        }
+        pending.insert(path, text);
+        Ok(true)
+    }
+
+    fn get_state(&self, lua: &Lua, key: String) -> mlua::Result<Value> {
+        match self.state.borrow().get(&key) {
+            Some(value) => lua.to_value_with(value, JSON_TO_LUA),
+            None => Ok(Value::Nil),
+        }
+    }
+
+    fn set_state(
+        &self,
+        lua: &Lua,
+        (key, value): (String, Value),
+    ) -> mlua::Result<()> {
+        match value {
+            Value::Nil => self.state.borrow_mut().remove(&key),
+            value => self
+                .state
+                .borrow_mut()
+                .insert(key, lua.from_value_with(value, LUA_TO_JSON)?),
+        };
+        Ok(())
+    }
+
+    fn openable(&self, path: &str) -> io::Result<PathBuf> {
+        let path = VaultPath::parse(path)?;
+        match self.pending_files.borrow().contains_key(&path) {
+            true => Ok(path.under(self.files.root())),
+            false => self.files.existing(&path),
+        }
+    }
+}
