@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 const COLUMN_GAP: u16 = 1;
 
 /// The room a tile wants to show all of its content.
-pub struct Size {
+pub struct TileSize {
     pub width: u16,
     pub height: u16,
 }
@@ -18,7 +18,7 @@ pub enum Direction {
 }
 
 #[derive(Clone, Default)]
-struct Column {
+struct TileColumn {
     members: Vec<usize>,
     width: u16,
     height: u16,
@@ -30,9 +30,9 @@ struct Column {
 /// closest to the area's. Columns are ordered tallest in the middle
 /// and each stack is centered vertically. Returns one rect per
 /// size, in input order.
-pub fn arrange(sizes: &[Size], area: Rect) -> Vec<Rect> {
+pub fn arrange(sizes: &[TileSize], area: Rect) -> Vec<Rect> {
     let candidates = (1..=sizes.len()).map(|count| {
-        let mut columns = vec![Column::default(); count];
+        let mut columns = vec![TileColumn::default(); count];
         for (index, size) in sizes.iter().enumerate() {
             let Some(shortest) = columns.iter_mut().min_by_key(|c| c.height)
             else {
@@ -44,7 +44,7 @@ pub fn arrange(sizes: &[Size], area: Rect) -> Vec<Rect> {
         }
         columns
     });
-    let total_width = |columns: &[Column]| {
+    let total_width = |columns: &[TileColumn]| {
         let gaps = COLUMN_GAP * (columns.len() as u16).saturating_sub(1);
         columns
             .iter()
@@ -54,7 +54,7 @@ pub fn arrange(sizes: &[Size], area: Rect) -> Vec<Rect> {
     let shape = |width: u16, height: u16| {
         (f64::from(width.max(1)) / f64::from(height.max(1))).ln()
     };
-    let score = |columns: &Vec<Column>| {
+    let score = |columns: &Vec<TileColumn>| {
         let height = columns.iter().map(|c| c.height).max().unwrap_or(0);
         let overflow = height.saturating_sub(area.height);
         let mismatch = (shape(total_width(columns), height)

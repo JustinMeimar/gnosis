@@ -1,24 +1,26 @@
-mod app;
+mod cli;
 mod console;
-mod dashboard;
 mod data_file;
 mod editor;
 mod environment;
 mod host;
 mod schedule;
+mod session;
 mod tui;
 mod vault;
 mod widget;
 
-use app::{App, Exit, Runner, Session};
+use chrono::Local;
+use cli::CliCommand;
 use console::Console;
 use data_file::DataFile;
 use editor::Editor;
-use environment::{Config, Environment, Mode};
-use host::PluginSource;
+use environment::{Config, Environment};
+use host::{Entrypoint, PluginSource};
+use session::{PluginCommand, Runner, Session};
 use std::error::Error;
 use std::process::ExitCode;
-use tui::Screen;
+use tui::{BrowseExit, Browser, Screen};
 use vault::Vault;
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
@@ -35,39 +37,62 @@ fn main() -> ExitCode {
 
 fn run() -> Fallible<()> {
     let environment = Environment::current()?;
-    let mode = Mode::parse(&environment.args)?;
     let editor = Editor::new(environment.editor.clone());
-    match mode {
-        Mode::Tick => {
-            for line in gather(&environment)?.error_lines() {
+    let Some(command) = CliCommand::parse(&environment.args) else {
+        let mut screen = Screen::new(ratatui::init(), editor);
+        let result = browse(&environment, &mut screen);
+        ratatui::restore();
+        return result;
+    };
+    let mut session = gather(&environment)?;
+    let mut console = Console::new(editor);
+    let output = match command {
+        CliCommand::Tick => {
+            session.start_due()?;
+            for line in session.error_lines() {
                 eprintln!("{line}");
             }
-            Ok(())
+            Vec::new()
         }
-        Mode::Command(invocation) => {
-            let mut console = Console::new(editor);
-            let output =
-                gather(&environment)?.command(invocation, &mut console)?;
-            for line in output {
-                println!("{line}");
-            }
-            Ok(())
+        CliCommand::Plugins => session.status_lines(),
+        CliCommand::Run { plugin } => {
+            session.invoke(&plugin, Entrypoint::Run, &mut console)?
         }
-        Mode::Browse => {
-            let mut screen = Screen::new(ratatui::init(), editor);
-            let result = browse(&environment, &mut screen);
-            ratatui::restore();
-            result
+        CliCommand::Activate { plugin } => {
+            session.invoke(&plugin, Entrypoint::Activate, &mut console)?
         }
+        CliCommand::Widget { plugin } => {
+            let index = session.find(&plugin)?;
+            let widget = session.widget(index);
+            vec![serde_json::to_string_pretty(&widget)?]
+        }
+        CliCommand::Settings { plugin } => {
+            let index = session.find(&plugin)?;
+            session.edit_settings(index, &mut console)?;
+            session.error_lines()
+        }
+        CliCommand::Config => {
+            session.edit_config(&mut console)?;
+            Vec::new()
+        }
+        CliCommand::Plugin(words) => {
+            let command = PluginCommand::from_words(words)
+                .ok_or("usage: gnosis -- <plugin> [command] [args]")?;
+            session.command(command, &mut console)?
+        }
+    };
+    for line in output {
+        println!("{line}");
     }
+    Ok(())
 }
 
 fn browse(environment: &Environment, screen: &mut Screen) -> Fallible<()> {
     loop {
         let session = gather(environment)?;
-        match App::new(screen, session).browse()? {
-            Exit::Quit => return Ok(()),
-            Exit::Restart => {}
+        match Browser::new(screen, session).browse()? {
+            BrowseExit::Quit => return Ok(()),
+            BrowseExit::Restart => {}
         }
     }
 }
@@ -86,14 +111,10 @@ fn gather(environment: &Environment) -> Fallible<Session> {
         .into());
     }
     let runs = vault.runs_file().load_json()?.unwrap_or_default();
-    let mut runner = Runner::new(vault, runs, chrono::Local::now());
+    let runner = Runner::new(vault, runs, Local::now());
     let mut entries = Vec::new();
     for source in PluginSource::discover(&config_dir.join("plugins"))? {
         entries.push(runner.load(&source)?);
     }
-    Ok(Session {
-        config_file,
-        runner,
-        entries,
-    })
+    Ok(Session::new(config_file, runner, entries))
 }

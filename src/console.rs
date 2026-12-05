@@ -1,5 +1,5 @@
-use crate::app::{Conversation, Reply};
 use crate::editor::Editor;
+use crate::session::{Conversation, UserReply};
 use std::io::{self, Write as _};
 use std::path::Path;
 
@@ -16,14 +16,16 @@ impl Console {
 }
 
 impl Conversation for Console {
-    fn ask(&mut self, _: &str, question: &str) -> io::Result<Reply> {
+    fn ask(&mut self, _: &str, question: &str) -> io::Result<UserReply> {
         let mut stderr = io::stderr();
         write!(stderr, "{question}\n> ")?;
         stderr.flush()?;
         let mut line = String::new();
         match io::stdin().read_line(&mut line)? {
-            0 => Ok(Reply::Abort),
-            _ => Ok(Reply::Answer(line.trim_end_matches(['\n', '\r']).into())),
+            0 => Ok(UserReply::Abort),
+            _ => Ok(UserReply::Answer(
+                line.trim_end_matches(['\n', '\r']).into(),
+            )),
         }
     }
 
@@ -32,7 +34,7 @@ impl Conversation for Console {
         title: &str,
         prompt: &str,
         options: &[String],
-    ) -> io::Result<Reply> {
+    ) -> io::Result<UserReply> {
         let mut stderr = io::stderr();
         writeln!(stderr, "{prompt}")?;
         for (index, option) in options.iter().enumerate() {
@@ -40,8 +42,8 @@ impl Conversation for Console {
         }
         let range = format!("pick 1-{}", options.len());
         loop {
-            let Reply::Answer(text) = self.ask(title, &range)? else {
-                return Ok(Reply::Abort);
+            let UserReply::Answer(text) = self.ask(title, &range)? else {
+                return Ok(UserReply::Abort);
             };
             let picked = text
                 .trim()
@@ -49,7 +51,7 @@ impl Conversation for Console {
                 .ok()
                 .and_then(|number| options.get(number.checked_sub(1)?));
             if let Some(option) = picked {
-                return Ok(Reply::Answer(option.clone()));
+                return Ok(UserReply::Answer(option.clone()));
             }
         }
     }

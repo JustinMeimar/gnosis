@@ -16,7 +16,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-pub type State = serde_json::Map<String, serde_json::Value>;
+pub type JsonTable = serde_json::Map<String, serde_json::Value>;
 type PendingFiles = BTreeMap<VaultPath, String>;
 
 const MEMORY_LIMIT: usize = 64 << 20;
@@ -27,11 +27,6 @@ const LUA_TO_JSON: DeserializeOptions =
 const JSON_TO_LUA: SerializeOptions = SerializeOptions::new()
     .serialize_none_to_null(false)
     .serialize_unit_to_null(false);
-const YIELDING_REQUEST: &str = "local yield = coroutine.yield
-return function(kind)
-  return function(text, options) return yield(kind, tostring(text), options) end
-end";
-
 /// A plugin's code and the user's settings overrides, read from
 /// `<name>.lua` and `<name>.toml` side by side.
 pub struct PluginSource {
@@ -93,22 +88,24 @@ pub struct Plugin {
     module: Table,
     api: Table,
     budget: InstructionBudget,
-    capabilities: Rc<Capabilities>,
+    capabilities: Rc<PluginCapabilities>,
     cadence: Option<Cadence>,
-    settings: State,
+    settings: JsonTable,
 }
 
-/// One execution of a plugin hook or command as a coroutine. It
+/// One execution of a plugin entrypoint as a coroutine. It
 /// pauses at each `g.ask`, `g.choose` or `g.open`, and can be
 /// aborted back to the state it started with.
-pub struct Run {
+pub struct PluginRun {
     thread: Thread,
     started: bool,
     args: Vec<String>,
-    state_before: State,
+    state_before: JsonTable,
 }
 
-pub enum Step {
+/// Where a run stopped: waiting on the user, or finished with
+/// output lines.
+pub enum RunStep {
     Ask(String),
     Choose {
         prompt: String,
@@ -118,26 +115,19 @@ pub enum Step {
     Done(Vec<String>),
 }
 
-#[derive(Clone, Copy)]
-pub enum Hook {
+/// Which module function a run starts from: `run`, `activate`, or
+/// one of `commands`.
+pub enum Entrypoint {
     Run,
     Activate,
-}
-
-impl Hook {
-    fn key(self) -> &'static str {
-        match self {
-            Hook::Run => "run",
-            Hook::Activate => "activate",
-        }
-    }
+    Command { name: String, args: Vec<String> },
 }
 
 impl Plugin {
     pub fn load(
         source: &PluginSource,
         vault_root: &Path,
-        state: State,
+        state: JsonTable,
     ) -> mlua::Result<Plugin> {
         let lua = Self::sandboxed_lua()?;
         let budget = InstructionBudget::install(&lua)?;
@@ -145,7 +135,7 @@ impl Plugin {
             Some(text) => toml::from_str(text).map_err(|error| {
                 mlua::Error::runtime(format!("{}.toml: {error}", source.name))
             })?,
-            None => State::new(),
+            None => JsonTable::new(),
         };
         let settings = Self::install_settings(&lua, overrides)?;
         let module: Table = lua
@@ -165,7 +155,7 @@ impl Plugin {
             }
             None => None,
         };
-        let capabilities = Rc::new(Capabilities {
+        let capabilities = Rc::new(PluginCapabilities {
             files: FileAccess::new(vault_root.to_path_buf(), creatable_dir),
             state: RefCell::new(state),
             pending_files: RefCell::default(),
@@ -182,7 +172,7 @@ impl Plugin {
         })
     }
 
-    pub fn settings(&self) -> &State {
+    pub fn settings(&self) -> &JsonTable {
         &self.settings
     }
 
@@ -205,7 +195,7 @@ impl Plugin {
         self.cadence
     }
 
-    pub fn state(&self) -> State {
+    pub fn state(&self) -> JsonTable {
         self.capabilities.state.borrow().clone()
     }
 
@@ -213,41 +203,45 @@ impl Plugin {
         self.capabilities.pending_files.take()
     }
 
-    pub fn start(&self, hook: Hook) -> mlua::Result<Option<Run>> {
-        match self.module.get::<Option<Function>>(hook.key())? {
-            Some(function) => self.start_thread(function, Vec::new()).map(Some),
-            None => Ok(None),
-        }
-    }
-
-    pub fn start_command(
+    pub fn start(
         &self,
-        name: &str,
-        args: Vec<String>,
-    ) -> mlua::Result<Run> {
-        let commands: Table = self.module.get("commands")?;
-        let command: Table = commands.get(name)?;
-        self.start_thread(command.get("run")?, args)
-    }
-
-    fn start_thread(
-        &self,
-        function: Function,
-        args: Vec<String>,
-    ) -> mlua::Result<Run> {
-        Ok(Run {
+        entrypoint: &Entrypoint,
+    ) -> mlua::Result<Option<PluginRun>> {
+        let (function, args) = match entrypoint {
+            Entrypoint::Run => (self.module.get("run")?, Vec::new()),
+            Entrypoint::Activate => (self.module.get("activate")?, Vec::new()),
+            Entrypoint::Command { name, args } => {
+                let command = self
+                    .module
+                    .get::<Option<Table>>("commands")?
+                    .map(|commands| {
+                        commands.get::<Option<Table>>(name.as_str())
+                    })
+                    .transpose()?
+                    .flatten();
+                let function = command
+                    .map(|command| command.get::<Option<Function>>("run"))
+                    .transpose()?
+                    .flatten();
+                (function, args.clone())
+            }
+        };
+        let Some(function): Option<Function> = function else {
+            return Ok(None);
+        };
+        Ok(Some(PluginRun {
             thread: self.lua.create_thread(function)?,
             started: false,
             args,
             state_before: self.state(),
-        })
+        }))
     }
 
     pub fn resume(
         &self,
-        run: &mut Run,
+        run: &mut PluginRun,
         answer: Option<String>,
-    ) -> mlua::Result<Step> {
+    ) -> mlua::Result<RunStep> {
         self.budget.refill();
         let yielded = match run.started {
             true => run.thread.resume::<MultiValue>(answer),
@@ -260,7 +254,7 @@ impl Plugin {
         };
         let step = yielded.and_then(|values| match run.thread.status() {
             ThreadStatus::Resumable => self.requested_step(values),
-            _ => self.output_lines(values).map(Step::Done),
+            _ => self.output_lines(values).map(RunStep::Done),
         });
         if step.is_err() {
             self.abort(run);
@@ -268,7 +262,7 @@ impl Plugin {
         step
     }
 
-    pub fn abort(&self, run: &Run) {
+    pub fn abort(&self, run: &PluginRun) {
         *self.capabilities.state.borrow_mut() = run.state_before.clone();
         self.capabilities.pending_files.borrow_mut().clear();
     }
@@ -295,12 +289,12 @@ impl Plugin {
 
     fn install_settings(
         lua: &Lua,
-        overrides: State,
-    ) -> mlua::Result<Rc<RefCell<State>>> {
-        let resolved = Rc::new(RefCell::new(State::new()));
+        overrides: JsonTable,
+    ) -> mlua::Result<Rc<RefCell<JsonTable>>> {
+        let resolved = Rc::new(RefCell::new(JsonTable::new()));
         let captured = resolved.clone();
         let declare = lua.create_function(move |lua, defaults: Value| {
-            let mut merged: State =
+            let mut merged: JsonTable =
                 lua.from_value_with(defaults, LUA_TO_JSON)?;
             for (key, value) in &overrides {
                 let slot = merged.get_mut(key).ok_or_else(|| {
@@ -316,15 +310,15 @@ impl Plugin {
         Ok(resolved)
     }
 
-    fn requested_step(&self, values: MultiValue) -> mlua::Result<Step> {
+    fn requested_step(&self, values: MultiValue) -> mlua::Result<RunStep> {
         let (kind, text, options) =
             <(String, String, Option<Vec<String>>)>::from_lua_multi(
                 values, &self.lua,
             )?;
         match (kind.as_str(), options) {
-            ("ask", _) => Ok(Step::Ask(text)),
+            ("ask", _) => Ok(RunStep::Ask(text)),
             ("choose", Some(options)) if !options.is_empty() => {
-                Ok(Step::Choose {
+                Ok(RunStep::Choose {
                     prompt: text,
                     options,
                 })
@@ -335,7 +329,7 @@ impl Plugin {
             ("open", _) => self
                 .capabilities
                 .openable(&text)
-                .map(Step::Open)
+                .map(RunStep::Open)
                 .map_err(mlua::Error::external),
             _ => Err(mlua::Error::runtime(format!("unknown request: {kind}"))),
         }
@@ -392,13 +386,13 @@ impl InstructionBudget {
 /// The `g` table handed to plugins: `g.files`, `g.state`, `g.ask`,
 /// `g.choose` and `g.open`. Owns the plugin's state and files it created but
 /// gnosis has not yet written.
-struct Capabilities {
+struct PluginCapabilities {
     files: FileAccess,
-    state: RefCell<State>,
+    state: RefCell<JsonTable>,
     pending_files: RefCell<PendingFiles>,
 }
 
-impl Capabilities {
+impl PluginCapabilities {
     fn api_table(self: &Rc<Self>, lua: &Lua) -> mlua::Result<Table> {
         let files = lua.create_table()?;
         files.set("list", self.bind(lua, Self::list_files)?)?;
@@ -410,14 +404,14 @@ impl Capabilities {
         state.set("get", self.bind(lua, Self::get_state)?)?;
         state.set("set", self.bind(lua, Self::set_state)?)?;
 
-        let request: Function =
-            lua.load(YIELDING_REQUEST).set_name("=gnosis").eval()?;
+        let coroutine: Table = lua.globals().get("coroutine")?;
+        let yield_request: Function = coroutine.get("yield")?;
         let api = lua.create_table()?;
         api.set("files", files)?;
         api.set("state", state)?;
-        api.set("ask", request.call::<Function>("ask")?)?;
-        api.set("choose", request.call::<Function>("choose")?)?;
-        api.set("open", request.call::<Function>("open")?)?;
+        for request in ["ask", "choose", "open"] {
+            api.set(request, yield_request.bind(request)?)?;
+        }
         Ok(api)
     }
 

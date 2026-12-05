@@ -1,7 +1,7 @@
-use crate::app::{Conversation, Reply};
-use crate::dashboard::{self, Direction};
 use crate::editor::Editor;
-use crate::widget::Widget;
+use crate::session::{Conversation, UserReply};
+use crate::tui::dashboard::{self, Direction};
+use crate::tui::tile::DashboardTile;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::crossterm::{execute, terminal};
@@ -23,12 +23,12 @@ const LIST_WIDTH: u16 = 28;
 const FOCUS: Color = Color::Rgb(255, 215, 60);
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Pane {
+pub enum FocusedPane {
     Plugins,
     Dashboard,
 }
 
-pub enum Action {
+pub enum BrowseAction {
     Select(usize),
     SwitchPane,
     Enter,
@@ -37,25 +37,19 @@ pub enum Action {
     Quit,
 }
 
-pub struct Row<'a> {
+pub struct PluginRow<'a> {
     pub name: &'a str,
-    pub due: bool,
+    pub waiting: bool,
     pub broken: bool,
-}
-
-/// A widget on the dashboard and the plugin entry it belongs to.
-pub struct Tile {
-    pub entry: usize,
-    pub widget: Widget,
 }
 
 /// Everything the browse screen shows. `selected` is an entry
 /// index; in the dashboard pane it is the focused tile's entry.
-pub struct View<'a> {
-    pub rows: &'a [Row<'a>],
-    pub tiles: &'a [Tile],
+pub struct BrowseView<'a> {
+    pub rows: &'a [PluginRow<'a>],
+    pub tiles: &'a [DashboardTile],
     pub selected: usize,
-    pub pane: Pane,
+    pub pane: FocusedPane,
 }
 
 pub struct Screen {
@@ -64,7 +58,7 @@ pub struct Screen {
 }
 
 impl Conversation for Screen {
-    fn ask(&mut self, title: &str, question: &str) -> io::Result<Reply> {
+    fn ask(&mut self, title: &str, question: &str) -> io::Result<UserReply> {
         let mut input = String::new();
         loop {
             self.terminal.draw(|frame| {
@@ -78,8 +72,8 @@ impl Conversation for Screen {
                     .render(frame.area(), frame.buffer_mut())
             })?;
             match Self::next_key()?.code {
-                KeyCode::Enter => return Ok(Reply::Answer(input)),
-                KeyCode::Esc => return Ok(Reply::Abort),
+                KeyCode::Enter => return Ok(UserReply::Answer(input)),
+                KeyCode::Esc => return Ok(UserReply::Abort),
                 KeyCode::Backspace => _ = input.pop(),
                 KeyCode::Char(c) => input.push(c),
                 _ => {}
@@ -92,7 +86,7 @@ impl Conversation for Screen {
         title: &str,
         prompt: &str,
         options: &[String],
-    ) -> io::Result<Reply> {
+    ) -> io::Result<UserReply> {
         let mut selected = 0;
         loop {
             self.terminal.draw(|frame| {
@@ -118,9 +112,11 @@ impl Conversation for Screen {
             })?;
             match Self::next_key()?.code {
                 KeyCode::Enter => {
-                    return Ok(Reply::Answer(options[selected].clone()));
+                    return Ok(UserReply::Answer(options[selected].clone()));
                 }
-                KeyCode::Esc | KeyCode::Char('q') => return Ok(Reply::Abort),
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    return Ok(UserReply::Abort);
+                }
                 KeyCode::Up | KeyCode::Char('k') => {
                     selected = selected.saturating_sub(1)
                 }
@@ -147,7 +143,7 @@ impl Screen {
         Screen { terminal, editor }
     }
 
-    pub fn browse(&mut self, view: &View) -> io::Result<Action> {
+    pub fn browse(&mut self, view: &BrowseView) -> io::Result<BrowseAction> {
         let started = Instant::now();
         loop {
             let glow = glow(started.elapsed());
@@ -185,31 +181,31 @@ fn glow(elapsed: Duration) -> Color {
     Color::Rgb(mix(110.0, 255.0), mix(80.0, 215.0), mix(20.0, 60.0))
 }
 
-impl View<'_> {
-    fn action(&self, code: KeyCode, placed: &[Rect]) -> Option<Action> {
+impl BrowseView<'_> {
+    fn action(&self, code: KeyCode, placed: &[Rect]) -> Option<BrowseAction> {
         let last = self.rows.len().saturating_sub(1);
         let target = match (self.pane, code) {
-            (_, KeyCode::Tab) => return Some(Action::SwitchPane),
-            (_, KeyCode::Enter) => return Some(Action::Enter),
-            (_, KeyCode::Char('e')) => return Some(Action::Settings),
-            (_, KeyCode::Char('c')) => return Some(Action::Config),
+            (_, KeyCode::Tab) => return Some(BrowseAction::SwitchPane),
+            (_, KeyCode::Enter) => return Some(BrowseAction::Enter),
+            (_, KeyCode::Char('e')) => return Some(BrowseAction::Settings),
+            (_, KeyCode::Char('c')) => return Some(BrowseAction::Config),
             (_, KeyCode::Char('q') | KeyCode::Esc) => {
-                return Some(Action::Quit);
+                return Some(BrowseAction::Quit);
             }
-            (Pane::Plugins, KeyCode::Up | KeyCode::Char('k')) => {
+            (FocusedPane::Plugins, KeyCode::Up | KeyCode::Char('k')) => {
                 self.selected.saturating_sub(1)
             }
-            (Pane::Plugins, KeyCode::Down | KeyCode::Char('j')) => {
+            (FocusedPane::Plugins, KeyCode::Down | KeyCode::Char('j')) => {
                 (self.selected + 1).min(last)
             }
-            (Pane::Dashboard, code) => {
+            (FocusedPane::Dashboard, code) => {
                 let from = self.focused_tile()?;
                 let tile = dashboard::neighbor(placed, from, direction(code)?)?;
                 self.tiles[tile].entry
             }
             _ => return None,
         };
-        (target != self.selected).then_some(Action::Select(target))
+        (target != self.selected).then_some(BrowseAction::Select(target))
     }
 
     fn focused_tile(&self) -> Option<usize> {
@@ -231,8 +227,10 @@ impl View<'_> {
         self.render_plugin_list(list, buf, glow);
         let placed = self.render_dashboard(side, buf);
         let hints = match self.pane {
-            Pane::Plugins => "tab dashboard · jk select · enter run",
-            Pane::Dashboard => "tab plugins · hjkl move · enter activate",
+            FocusedPane::Plugins => "tab dashboard · jk select · enter run",
+            FocusedPane::Dashboard => {
+                "tab plugins · hjkl move · enter activate"
+            }
         };
         Paragraph::new(format!(
             "gnosis · {hints} · e settings · c config · q quit"
@@ -243,7 +241,7 @@ impl View<'_> {
 
     fn render_plugin_list(&self, area: Rect, buf: &mut Buffer, glow: Color) {
         let items = self.rows.iter().map(|row| {
-            let (mark, style) = match (row.broken, row.due) {
+            let (mark, style) = match (row.broken, row.waiting) {
                 (true, _) => ("✗ ", Style::new().fg(Color::Red)),
                 (false, true) => ("● ", Style::new().fg(glow)),
                 (false, false) => ("  ", Style::new()),
@@ -251,11 +249,11 @@ impl View<'_> {
             ListItem::new(format!("{mark}{}", row.name)).style(style)
         });
         let (border, highlight) = match self.pane {
-            Pane::Plugins => (
+            FocusedPane::Plugins => (
                 Style::new().fg(FOCUS),
                 Style::new().add_modifier(Modifier::REVERSED),
             ),
-            Pane::Dashboard => {
+            FocusedPane::Dashboard => {
                 (Style::new(), Style::new().add_modifier(Modifier::BOLD))
             }
         };
@@ -267,20 +265,17 @@ impl View<'_> {
     }
 
     fn render_dashboard(&self, area: Rect, buf: &mut Buffer) -> Vec<Rect> {
-        let sizes: Vec<_> = self
-            .tiles
-            .iter()
-            .map(|tile| tile.widget.size())
-            .collect();
+        let sizes: Vec<_> =
+            self.tiles.iter().map(DashboardTile::size).collect();
         let placed = dashboard::arrange(&sizes, area);
         for (tile, rect) in self.tiles.iter().zip(&placed) {
-            let border = match self.pane == Pane::Dashboard
+            let border = match self.pane == FocusedPane::Dashboard
                 && tile.entry == self.selected
             {
                 true => Style::new().fg(FOCUS),
                 false => Style::new(),
             };
-            tile.widget.render(*rect, buf, border);
+            tile.render(*rect, buf, border);
         }
         placed
     }

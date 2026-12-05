@@ -6,6 +6,7 @@ use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
+use walkdir::{DirEntry, WalkDir};
 
 pub const GNOSIS_DIR: &str = ".gnosis";
 
@@ -171,22 +172,20 @@ impl FileAccess {
     }
 
     pub fn list(&self) -> io::Result<Vec<VaultPath>> {
+        let visible = |entry: &DirEntry| {
+            !entry.file_name().to_string_lossy().starts_with('.')
+        };
         let mut found = Vec::new();
-        let mut pending = vec![self.root.clone()];
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(&dir)? {
-                let entry = entry?;
-                if entry.file_name().to_string_lossy().starts_with('.') {
-                    continue;
-                }
-                let kind = entry.file_type()?;
-                if kind.is_dir() {
-                    pending.push(entry.path());
-                } else if kind.is_file()
-                    && let Ok(relative) = entry.path().strip_prefix(&self.root)
-                {
-                    found.push(VaultPath(relative.to_path_buf()));
-                }
+        for entry in WalkDir::new(&self.root)
+            .min_depth(1)
+            .into_iter()
+            .filter_entry(visible)
+        {
+            let entry = entry?;
+            if entry.file_type().is_file()
+                && let Ok(relative) = entry.path().strip_prefix(&self.root)
+            {
+                found.push(VaultPath(relative.to_path_buf()));
             }
         }
         Ok(found)
