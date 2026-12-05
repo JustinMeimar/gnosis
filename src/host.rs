@@ -29,7 +29,7 @@ const JSON_TO_LUA: SerializeOptions = SerializeOptions::new()
     .serialize_unit_to_null(false);
 const YIELDING_REQUEST: &str = "local yield = coroutine.yield
 return function(kind)
-  return function(text) return yield(kind, tostring(text)) end
+  return function(text, options) return yield(kind, tostring(text), options) end
 end";
 
 /// A plugin's code and the user's settings overrides, read from
@@ -82,8 +82,8 @@ impl PluginSource {
 /// [Gnosis Doc] `Plugin`
 /// -------------------------------------------------------------
 /// A loaded Lua plugin in its own sandboxed interpreter. The
-/// module may declare `every`, `creates`, `run`, `widget` and
-/// `commands`, and calls the global `settings { ... }` with its
+/// module may declare `every`, `creates`, `run`, `widget`,
+/// `activate` (enter on its widget) and `commands`, and calls the global `settings { ... }` with its
 /// defaults to receive them merged with the user's overrides.
 /// Plugins never touch disk directly: reads go through
 /// FileAccess, and created files stay pending until gnosis
@@ -98,8 +98,8 @@ pub struct Plugin {
     settings: State,
 }
 
-/// One execution of a plugin's `run` function or a command as a
-/// coroutine. It pauses at each `g.ask` or `g.open`, and can be
+/// One execution of a plugin hook or command as a coroutine. It
+/// pauses at each `g.ask`, `g.choose` or `g.open`, and can be
 /// aborted back to the state it started with.
 pub struct Run {
     thread: Thread,
@@ -110,8 +110,27 @@ pub struct Run {
 
 pub enum Step {
     Ask(String),
+    Choose {
+        prompt: String,
+        options: Vec<String>,
+    },
     Open(PathBuf),
     Done(Vec<String>),
+}
+
+#[derive(Clone, Copy)]
+pub enum Hook {
+    Run,
+    Activate,
+}
+
+impl Hook {
+    fn key(self) -> &'static str {
+        match self {
+            Hook::Run => "run",
+            Hook::Activate => "activate",
+        }
+    }
 }
 
 impl Plugin {
@@ -194,8 +213,11 @@ impl Plugin {
         self.capabilities.pending_files.take()
     }
 
-    pub fn start(&self) -> mlua::Result<Run> {
-        self.start_thread(self.module.get("run")?, Vec::new())
+    pub fn start(&self, hook: Hook) -> mlua::Result<Option<Run>> {
+        match self.module.get::<Option<Function>>(hook.key())? {
+            Some(function) => self.start_thread(function, Vec::new()).map(Some),
+            None => Ok(None),
+        }
     }
 
     pub fn start_command(
@@ -295,11 +317,22 @@ impl Plugin {
     }
 
     fn requested_step(&self, values: MultiValue) -> mlua::Result<Step> {
-        let (kind, text) =
-            <(String, String)>::from_lua_multi(values, &self.lua)?;
-        match kind.as_str() {
-            "ask" => Ok(Step::Ask(text)),
-            "open" => self
+        let (kind, text, options) =
+            <(String, String, Option<Vec<String>>)>::from_lua_multi(
+                values, &self.lua,
+            )?;
+        match (kind.as_str(), options) {
+            ("ask", _) => Ok(Step::Ask(text)),
+            ("choose", Some(options)) if !options.is_empty() => {
+                Ok(Step::Choose {
+                    prompt: text,
+                    options,
+                })
+            }
+            ("choose", _) => {
+                Err(mlua::Error::runtime("choose needs a list of options"))
+            }
+            ("open", _) => self
                 .capabilities
                 .openable(&text)
                 .map(Step::Open)
@@ -356,8 +389,8 @@ impl InstructionBudget {
     }
 }
 
-/// The `g` table handed to plugins: `g.files`, `g.state`, `g.ask`
-/// and `g.open`. Owns the plugin's state and files it created but
+/// The `g` table handed to plugins: `g.files`, `g.state`, `g.ask`,
+/// `g.choose` and `g.open`. Owns the plugin's state and files it created but
 /// gnosis has not yet written.
 struct Capabilities {
     files: FileAccess,
@@ -370,6 +403,7 @@ impl Capabilities {
         let files = lua.create_table()?;
         files.set("list", self.bind(lua, Self::list_files)?)?;
         files.set("read", self.bind(lua, Self::read_file)?)?;
+        files.set("stat", self.bind(lua, Self::stat_file)?)?;
         files.set("create", self.bind(lua, Self::create_file)?)?;
 
         let state = lua.create_table()?;
@@ -382,6 +416,7 @@ impl Capabilities {
         api.set("files", files)?;
         api.set("state", state)?;
         api.set("ask", request.call::<Function>("ask")?)?;
+        api.set("choose", request.call::<Function>("choose")?)?;
         api.set("open", request.call::<Function>("open")?)?;
         Ok(api)
     }
@@ -412,6 +447,12 @@ impl Capabilities {
             Some(text) => Ok(text.clone()),
             None => self.files.read(&path).map_err(mlua::Error::external),
         }
+    }
+
+    fn stat_file(&self, lua: &Lua, path: String) -> mlua::Result<Value> {
+        let path = VaultPath::parse(&path).map_err(mlua::Error::external)?;
+        let stat = self.files.stat(&path).map_err(mlua::Error::external)?;
+        lua.to_value(&stat)
     }
 
     fn create_file(

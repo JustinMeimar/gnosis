@@ -1,4 +1,5 @@
 use crate::app::{Conversation, Reply};
+use crate::dashboard::{self, Direction};
 use crate::editor::Editor;
 use crate::widget::Widget;
 use ratatui::buffer::Buffer;
@@ -19,10 +20,17 @@ use std::time::{Duration, Instant};
 const FRAME: Duration = Duration::from_millis(80);
 const PULSE_MILLIS: u128 = 1600;
 const LIST_WIDTH: u16 = 28;
+const FOCUS: Color = Color::Rgb(255, 215, 60);
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pane {
+    Plugins,
+    Dashboard,
+}
 
 pub enum Action {
-    Up,
-    Down,
+    Select(usize),
+    SwitchPane,
     Enter,
     Settings,
     Config,
@@ -33,6 +41,21 @@ pub struct Row<'a> {
     pub name: &'a str,
     pub due: bool,
     pub broken: bool,
+}
+
+/// A widget on the dashboard and the plugin entry it belongs to.
+pub struct Tile {
+    pub entry: usize,
+    pub widget: Widget,
+}
+
+/// Everything the browse screen shows. `selected` is an entry
+/// index; in the dashboard pane it is the focused tile's entry.
+pub struct View<'a> {
+    pub rows: &'a [Row<'a>],
+    pub tiles: &'a [Tile],
+    pub selected: usize,
+    pub pane: Pane,
 }
 
 pub struct Screen {
@@ -64,6 +87,51 @@ impl Conversation for Screen {
         }
     }
 
+    fn choose(
+        &mut self,
+        title: &str,
+        prompt: &str,
+        options: &[String],
+    ) -> io::Result<Reply> {
+        let mut selected = 0;
+        loop {
+            self.terminal.draw(|frame| {
+                let list = List::new(options.iter().map(String::as_str))
+                    .block(
+                        Block::bordered()
+                            .title(format!("{title} · {prompt}"))
+                            .title_bottom(
+                                "jk select · enter choose · esc abort",
+                            ),
+                    )
+                    .highlight_style(
+                        Style::new().add_modifier(Modifier::REVERSED),
+                    );
+                let mut state =
+                    ListState::default().with_selected(Some(selected));
+                StatefulWidget::render(
+                    list,
+                    frame.area(),
+                    frame.buffer_mut(),
+                    &mut state,
+                );
+            })?;
+            match Self::next_key()?.code {
+                KeyCode::Enter => {
+                    return Ok(Reply::Answer(options[selected].clone()));
+                }
+                KeyCode::Esc | KeyCode::Char('q') => return Ok(Reply::Abort),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    selected = selected.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    selected = (selected + 1).min(options.len() - 1)
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn edit(&mut self, path: &Path) -> io::Result<()> {
         ratatui::restore();
         let opened = self.editor.open(path);
@@ -79,40 +147,21 @@ impl Screen {
         Screen { terminal, editor }
     }
 
-    pub fn browse(
-        &mut self,
-        rows: &[Row],
-        selected: usize,
-        panel: Option<&Widget>,
-    ) -> io::Result<Action> {
+    pub fn browse(&mut self, view: &View) -> io::Result<Action> {
         let started = Instant::now();
         loop {
-            let overview = Overview {
-                rows,
-                selected,
-                panel,
-                glow: Overview::glow(started.elapsed()),
-            };
-            self.terminal.draw(|frame| overview.render(frame))?;
+            let glow = glow(started.elapsed());
+            let mut placed = Vec::new();
+            self.terminal
+                .draw(|frame| placed = view.render(frame, glow))?;
             if !event::poll(FRAME)? {
                 continue;
             }
             if let Event::Key(key) = event::read()?
                 && key.kind == KeyEventKind::Press
+                && let Some(action) = view.action(key.code, &placed)
             {
-                match key.code {
-                    KeyCode::Up | KeyCode::Char('k') => return Ok(Action::Up),
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        return Ok(Action::Down);
-                    }
-                    KeyCode::Enter => return Ok(Action::Enter),
-                    KeyCode::Char('e') => return Ok(Action::Settings),
-                    KeyCode::Char('c') => return Ok(Action::Config),
-                    KeyCode::Char('q') | KeyCode::Esc => {
-                        return Ok(Action::Quit);
-                    }
-                    _ => {}
-                }
+                return Ok(action);
             }
         }
     }
@@ -128,23 +177,48 @@ impl Screen {
     }
 }
 
-struct Overview<'a> {
-    rows: &'a [Row<'a>],
-    selected: usize,
-    panel: Option<&'a Widget>,
-    glow: Color,
+fn glow(elapsed: Duration) -> Color {
+    let phase =
+        (elapsed.as_millis() % PULSE_MILLIS) as f64 / PULSE_MILLIS as f64;
+    let level = 0.5 - 0.5 * (phase * TAU).cos();
+    let mix = |dim: f64, bright: f64| (dim + (bright - dim) * level) as u8;
+    Color::Rgb(mix(110.0, 255.0), mix(80.0, 215.0), mix(20.0, 60.0))
 }
 
-impl Overview<'_> {
-    fn glow(elapsed: Duration) -> Color {
-        let phase =
-            (elapsed.as_millis() % PULSE_MILLIS) as f64 / PULSE_MILLIS as f64;
-        let level = 0.5 - 0.5 * (phase * TAU).cos();
-        let mix = |dim: f64, bright: f64| (dim + (bright - dim) * level) as u8;
-        Color::Rgb(mix(110.0, 255.0), mix(80.0, 215.0), mix(20.0, 60.0))
+impl View<'_> {
+    fn action(&self, code: KeyCode, placed: &[Rect]) -> Option<Action> {
+        let last = self.rows.len().saturating_sub(1);
+        let target = match (self.pane, code) {
+            (_, KeyCode::Tab) => return Some(Action::SwitchPane),
+            (_, KeyCode::Enter) => return Some(Action::Enter),
+            (_, KeyCode::Char('e')) => return Some(Action::Settings),
+            (_, KeyCode::Char('c')) => return Some(Action::Config),
+            (_, KeyCode::Char('q') | KeyCode::Esc) => {
+                return Some(Action::Quit);
+            }
+            (Pane::Plugins, KeyCode::Up | KeyCode::Char('k')) => {
+                self.selected.saturating_sub(1)
+            }
+            (Pane::Plugins, KeyCode::Down | KeyCode::Char('j')) => {
+                (self.selected + 1).min(last)
+            }
+            (Pane::Dashboard, code) => {
+                let from = self.focused_tile()?;
+                let tile = dashboard::neighbor(placed, from, direction(code)?)?;
+                self.tiles[tile].entry
+            }
+            _ => return None,
+        };
+        (target != self.selected).then_some(Action::Select(target))
     }
 
-    fn render(&self, frame: &mut Frame) {
+    fn focused_tile(&self) -> Option<usize> {
+        self.tiles
+            .iter()
+            .position(|tile| tile.entry == self.selected)
+    }
+
+    fn render(&self, frame: &mut Frame, glow: Color) -> Vec<Rect> {
         let [body, footer] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1)])
                 .areas(frame.area());
@@ -154,30 +228,70 @@ impl Overview<'_> {
         ])
         .areas(body);
         let buf = frame.buffer_mut();
-        self.render_plugin_list(list, buf);
-        if let Some(widget) = self.panel {
-            let [area] = Layout::vertical([widget.height()]).areas(side);
-            widget.render(area, buf);
-        }
-        Paragraph::new(
-            "gnosis · ↑↓ select · enter run · e settings · c config · q quit",
-        )
+        self.render_plugin_list(list, buf, glow);
+        let placed = self.render_dashboard(side, buf);
+        let hints = match self.pane {
+            Pane::Plugins => "tab dashboard · jk select · enter run",
+            Pane::Dashboard => "tab plugins · hjkl move · enter activate",
+        };
+        Paragraph::new(format!(
+            "gnosis · {hints} · e settings · c config · q quit"
+        ))
         .render(footer, buf);
+        placed
     }
 
-    fn render_plugin_list(&self, area: Rect, buf: &mut Buffer) {
+    fn render_plugin_list(&self, area: Rect, buf: &mut Buffer, glow: Color) {
         let items = self.rows.iter().map(|row| {
             let (mark, style) = match (row.broken, row.due) {
                 (true, _) => ("✗ ", Style::new().fg(Color::Red)),
-                (false, true) => ("● ", Style::new().fg(self.glow)),
+                (false, true) => ("● ", Style::new().fg(glow)),
                 (false, false) => ("  ", Style::new()),
             };
             ListItem::new(format!("{mark}{}", row.name)).style(style)
         });
+        let (border, highlight) = match self.pane {
+            Pane::Plugins => (
+                Style::new().fg(FOCUS),
+                Style::new().add_modifier(Modifier::REVERSED),
+            ),
+            Pane::Dashboard => {
+                (Style::new(), Style::new().add_modifier(Modifier::BOLD))
+            }
+        };
         let list = List::new(items)
-            .block(Block::bordered().title("plugins"))
-            .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+            .block(Block::bordered().border_style(border).title("plugins"))
+            .highlight_style(highlight);
         let mut state = ListState::default().with_selected(Some(self.selected));
         StatefulWidget::render(list, area, buf, &mut state);
+    }
+
+    fn render_dashboard(&self, area: Rect, buf: &mut Buffer) -> Vec<Rect> {
+        let sizes: Vec<_> = self
+            .tiles
+            .iter()
+            .map(|tile| tile.widget.size())
+            .collect();
+        let placed = dashboard::arrange(&sizes, area);
+        for (tile, rect) in self.tiles.iter().zip(&placed) {
+            let border = match self.pane == Pane::Dashboard
+                && tile.entry == self.selected
+            {
+                true => Style::new().fg(FOCUS),
+                false => Style::new(),
+            };
+            tile.widget.render(*rect, buf, border);
+        }
+        placed
+    }
+}
+
+fn direction(code: KeyCode) -> Option<Direction> {
+    match code {
+        KeyCode::Left | KeyCode::Char('h') => Some(Direction::Left),
+        KeyCode::Down | KeyCode::Char('j') => Some(Direction::Down),
+        KeyCode::Up | KeyCode::Char('k') => Some(Direction::Up),
+        KeyCode::Right | KeyCode::Char('l') => Some(Direction::Right),
+        _ => None,
     }
 }

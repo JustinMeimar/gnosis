@@ -1,9 +1,11 @@
 use crate::Fallible;
 use crate::data_file::DataFile;
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 pub const GNOSIS_DIR: &str = ".gnosis";
 
@@ -94,6 +96,14 @@ impl fmt::Display for VaultPath {
     }
 }
 
+/// What `g.files.stat` reports: modification time in Unix
+/// seconds and size in bytes.
+#[derive(Serialize)]
+pub struct FileStat {
+    modified: u64,
+    size: u64,
+}
+
 pub struct FileAccess {
     root: PathBuf,
     creatable_dir: Option<VaultPath>,
@@ -113,6 +123,18 @@ impl FileAccess {
 
     pub fn read(&self, path: &VaultPath) -> io::Result<String> {
         std::fs::read_to_string(self.existing(path)?)
+    }
+
+    pub fn stat(&self, path: &VaultPath) -> io::Result<FileStat> {
+        let metadata = std::fs::metadata(self.existing(path)?)?;
+        let modified = metadata
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |age| age.as_secs());
+        Ok(FileStat {
+            modified,
+            size: metadata.len(),
+        })
     }
 
     pub fn existing(&self, path: &VaultPath) -> io::Result<PathBuf> {

@@ -27,6 +27,33 @@ impl Conversation for Console {
         }
     }
 
+    fn choose(
+        &mut self,
+        title: &str,
+        prompt: &str,
+        options: &[String],
+    ) -> io::Result<Reply> {
+        let mut stderr = io::stderr();
+        writeln!(stderr, "{prompt}")?;
+        for (index, option) in options.iter().enumerate() {
+            writeln!(stderr, "{:>3}  {option}", index + 1)?;
+        }
+        let range = format!("pick 1-{}", options.len());
+        loop {
+            let Reply::Answer(text) = self.ask(title, &range)? else {
+                return Ok(Reply::Abort);
+            };
+            let picked = text
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .and_then(|number| options.get(number.checked_sub(1)?));
+            if let Some(option) = picked {
+                return Ok(Reply::Answer(option.clone()));
+            }
+        }
+    }
+
     fn edit(&mut self, path: &Path) -> io::Result<()> {
         self.editor.open(path)
     }

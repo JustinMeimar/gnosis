@@ -1,5 +1,6 @@
+use crate::dashboard::Size;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -26,6 +27,10 @@ pub enum View {
     Gauge { ratio: f64, label: Option<String> },
 }
 
+const MIN_WIDTH: usize = 16;
+const TEXT_WIDTH: usize = 60;
+const GAUGE_WIDTH: usize = 30;
+
 const SHADES: [Color; 5] = [
     Color::DarkGray,
     Color::Rgb(14, 68, 41),
@@ -44,19 +49,51 @@ impl Widget {
         }
     }
 
-    pub fn height(&self) -> Constraint {
-        let inner = match &self.view {
-            View::Text { .. } => return Constraint::Fill(1),
-            View::List { items } => items.len(),
-            View::Grid { rows } => rows.len(),
-            View::Sparkline { .. } => 4,
-            View::Gauge { .. } => 1,
+    pub fn size(&self) -> Size {
+        let border = 2;
+        let (width, height) = match &self.view {
+            View::Text { body } => {
+                let width = body
+                    .lines()
+                    .map(|line| Line::from(line).width())
+                    .max()
+                    .unwrap_or(0)
+                    .min(TEXT_WIDTH)
+                    + border;
+                let height = Paragraph::new(body.as_str())
+                    .wrap(Wrap { trim: false })
+                    .line_count(width as u16 - border as u16)
+                    + border;
+                (width, height)
+            }
+            View::List { items } => (
+                items
+                    .iter()
+                    .map(|item| Line::from(item.as_str()).width())
+                    .max()
+                    .unwrap_or(0)
+                    + border,
+                items.len() + border,
+            ),
+            View::Grid { rows } => (
+                rows.iter().map(Vec::len).max().unwrap_or(0) * 2 + border,
+                rows.len() + border,
+            ),
+            View::Sparkline { values } => (values.len() + border, 4 + border),
+            View::Gauge { .. } => (GAUGE_WIDTH, 1 + border),
         };
-        Constraint::Length(inner as u16 + 2)
+        let fit = |cells: usize| u16::try_from(cells).unwrap_or(u16::MAX);
+        let title = Line::from(self.title.as_str()).width() + border;
+        Size {
+            width: fit(width.max(title).max(MIN_WIDTH)),
+            height: fit(height),
+        }
     }
 
-    pub fn render(&self, area: Rect, buf: &mut Buffer) {
-        let block = Block::bordered().title(self.title.as_str());
+    pub fn render(&self, area: Rect, buf: &mut Buffer, border: Style) {
+        let block = Block::bordered()
+            .border_style(border)
+            .title(self.title.as_str());
         match &self.view {
             View::Text { body } => Paragraph::new(body.as_str())
                 .wrap(Wrap { trim: false })

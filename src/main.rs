@@ -1,5 +1,6 @@
 mod app;
 mod console;
+mod dashboard;
 mod data_file;
 mod editor;
 mod environment;
