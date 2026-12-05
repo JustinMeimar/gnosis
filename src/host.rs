@@ -1,15 +1,18 @@
+use crate::data_file::DataFile;
 use crate::schedule::Cadence;
 use crate::vault::{FileAccess, VaultPath};
 use crate::widget::Widget;
 use mlua::{
-    ChunkMode, DeserializeOptions, FromLuaMulti, Function, HookTriggers,
-    IntoLuaMulti, Lua, LuaOptions, LuaSerdeExt, MultiValue, SerializeOptions,
-    StdLib, Table, Thread, ThreadStatus, Value, VmState,
+    ChunkMode, DeserializeOptions, FromLua, FromLuaMulti, Function,
+    HookTriggers, IntoLuaMulti, Lua, LuaOptions, LuaSerdeExt, MultiValue,
+    SerializeOptions, StdLib, Table, Thread, ThreadStatus, Value, Variadic,
+    VmState,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -29,12 +32,33 @@ return function(kind)
   return function(text) return yield(kind, tostring(text)) end
 end";
 
+/// A plugin's code and the user's settings overrides, read from
+/// `<name>.lua` and `<name>.toml` side by side.
 pub struct PluginSource {
     pub name: String,
+    pub path: PathBuf,
     pub code: String,
+    pub settings: Option<String>,
 }
 
 impl PluginSource {
+    pub fn read(path: &Path) -> io::Result<PluginSource> {
+        let name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Ok(PluginSource {
+            name,
+            path: path.to_path_buf(),
+            code: fs::read_to_string(path)?,
+            settings: DataFile::new(Self::settings_path(path)).read_text()?,
+        })
+    }
+
+    pub fn settings_path(code_path: &Path) -> PathBuf {
+        code_path.with_extension("toml")
+    }
+
     pub fn discover(dir: &Path) -> io::Result<Vec<PluginSource>> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -46,14 +70,8 @@ impl PluginSource {
         let mut sources = Vec::new();
         for entry in entries {
             let path = entry?.path();
-            if path.extension().is_some_and(|ext| ext == "lua")
-                && let Some(name) = path.file_stem()
-            {
-                let name = name.to_string_lossy().into_owned();
-                sources.push(PluginSource {
-                    name,
-                    code: fs::read_to_string(&path)?,
-                });
+            if path.extension().is_some_and(|ext| ext == "lua") {
+                sources.push(PluginSource::read(&path)?);
             }
         }
         sources.sort_by(|a, b| a.name.cmp(&b.name));
@@ -64,7 +82,9 @@ impl PluginSource {
 /// [Gnosis Doc] `Plugin`
 /// -------------------------------------------------------------
 /// A loaded Lua plugin in its own sandboxed interpreter. The
-/// module may declare `every`, `creates`, `run` and `widget`.
+/// module may declare `every`, `creates`, `run`, `widget` and
+/// `commands`, and calls the global `settings { ... }` with its
+/// defaults to receive them merged with the user's overrides.
 /// Plugins never touch disk directly: reads go through
 /// FileAccess, and created files stay pending until gnosis
 /// writes them.
@@ -75,21 +95,23 @@ pub struct Plugin {
     budget: InstructionBudget,
     capabilities: Rc<Capabilities>,
     cadence: Option<Cadence>,
+    settings: State,
 }
 
-/// One execution of a plugin's `run` function as a coroutine. It
-/// pauses at each `g.ask` or `g.open`, and can be aborted back to
-/// the state it started with.
+/// One execution of a plugin's `run` function or a command as a
+/// coroutine. It pauses at each `g.ask` or `g.open`, and can be
+/// aborted back to the state it started with.
 pub struct Run {
     thread: Thread,
     started: bool,
+    args: Vec<String>,
     state_before: State,
 }
 
 pub enum Step {
     Ask(String),
     Open(PathBuf),
-    Done,
+    Done(Vec<String>),
 }
 
 impl Plugin {
@@ -100,6 +122,13 @@ impl Plugin {
     ) -> mlua::Result<Plugin> {
         let lua = Self::sandboxed_lua()?;
         let budget = InstructionBudget::install(&lua)?;
+        let overrides = match &source.settings {
+            Some(text) => toml::from_str(text).map_err(|error| {
+                mlua::Error::runtime(format!("{}.toml: {error}", source.name))
+            })?,
+            None => State::new(),
+        };
+        let settings = Self::install_settings(&lua, overrides)?;
         let module: Table = lua
             .load(&source.code)
             .set_name(format!("={}", source.name))
@@ -130,7 +159,27 @@ impl Plugin {
             budget,
             capabilities,
             cadence,
+            settings: settings.take(),
         })
+    }
+
+    pub fn settings(&self) -> &State {
+        &self.settings
+    }
+
+    pub fn commands(&self) -> mlua::Result<BTreeMap<String, String>> {
+        let Some(commands) = self.module.get::<Option<Table>>("commands")?
+        else {
+            return Ok(BTreeMap::new());
+        };
+        commands
+            .pairs::<String, Table>()
+            .map(|pair| {
+                let (name, command) = pair?;
+                let help = command.get::<Option<String>>("help")?;
+                Ok((name, help.unwrap_or_default()))
+            })
+            .collect()
     }
 
     pub fn cadence(&self) -> Option<Cadence> {
@@ -146,10 +195,28 @@ impl Plugin {
     }
 
     pub fn start(&self) -> mlua::Result<Run> {
-        let run: Function = self.module.get("run")?;
+        self.start_thread(self.module.get("run")?, Vec::new())
+    }
+
+    pub fn start_command(
+        &self,
+        name: &str,
+        args: Vec<String>,
+    ) -> mlua::Result<Run> {
+        let commands: Table = self.module.get("commands")?;
+        let command: Table = commands.get(name)?;
+        self.start_thread(command.get("run")?, args)
+    }
+
+    fn start_thread(
+        &self,
+        function: Function,
+        args: Vec<String>,
+    ) -> mlua::Result<Run> {
         Ok(Run {
-            thread: self.lua.create_thread(run)?,
+            thread: self.lua.create_thread(function)?,
             started: false,
+            args,
             state_before: self.state(),
         })
     }
@@ -164,12 +231,14 @@ impl Plugin {
             true => run.thread.resume::<MultiValue>(answer),
             false => {
                 run.started = true;
-                run.thread.resume::<MultiValue>(self.api.clone())
+                let args = Variadic::from_iter(mem::take(&mut run.args));
+                run.thread
+                    .resume::<MultiValue>((self.api.clone(), args))
             }
         };
         let step = yielded.and_then(|values| match run.thread.status() {
             ThreadStatus::Resumable => self.requested_step(values),
-            _ => Ok(Step::Done),
+            _ => self.output_lines(values).map(Step::Done),
         });
         if step.is_err() {
             self.abort(run);
@@ -189,6 +258,40 @@ impl Plugin {
         self.budget.refill();
         let value: Value = view.call(self.api.clone())?;
         self.lua.from_value_with(value, LUA_TO_JSON).map(Some)
+    }
+
+    fn output_lines(&self, values: MultiValue) -> mlua::Result<Vec<String>> {
+        match values.into_iter().next() {
+            None | Some(Value::Nil) => Ok(Vec::new()),
+            Some(Value::Table(lines)) => lines.sequence_values().collect(),
+            Some(value) => Ok(String::from_lua(value, &self.lua)?
+                .lines()
+                .map(String::from)
+                .collect()),
+        }
+    }
+
+    fn install_settings(
+        lua: &Lua,
+        overrides: State,
+    ) -> mlua::Result<Rc<RefCell<State>>> {
+        let resolved = Rc::new(RefCell::new(State::new()));
+        let captured = resolved.clone();
+        let declare = lua.create_function(move |lua, defaults: Value| {
+            let mut merged: State =
+                lua.from_value_with(defaults, LUA_TO_JSON)?;
+            for (key, value) in &overrides {
+                let slot = merged.get_mut(key).ok_or_else(|| {
+                    mlua::Error::runtime(format!("unknown setting: {key}"))
+                })?;
+                *slot = value.clone();
+            }
+            let table = lua.to_value_with(&merged, JSON_TO_LUA);
+            *captured.borrow_mut() = merged;
+            table
+        })?;
+        lua.globals().set("settings", declare)?;
+        Ok(resolved)
     }
 
     fn requested_step(&self, values: MultiValue) -> mlua::Result<Step> {

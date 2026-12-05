@@ -4,12 +4,23 @@ use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
 
+const USAGE: &str = "usage: gnosis [tick | [--] <plugin> [command] [args]]";
+
 /// How gnosis was invoked. `Browse` opens the TUI. `Tick` runs
 /// whatever plugins are due and exits, printing load errors to
-/// stderr; meant for cron or a shell hook.
+/// stderr; meant for cron or a shell hook. `Command` runs one
+/// plugin command from the shell; `--` forces a plugin name that
+/// would otherwise be read as a builtin.
 pub enum Mode {
     Browse,
     Tick,
+    Command(Invocation),
+}
+
+pub struct Invocation {
+    pub plugin: String,
+    pub command: Option<String>,
+    pub args: Vec<String>,
 }
 
 impl Mode {
@@ -17,7 +28,21 @@ impl Mode {
         match args {
             [] => Ok(Mode::Browse),
             [verb] if verb == "tick" => Ok(Mode::Tick),
-            _ => Err("usage: gnosis [tick]".into()),
+            [separator, words @ ..] if separator == "--" => {
+                Self::command(words)
+            }
+            words => Self::command(words),
+        }
+    }
+
+    fn command(words: &[String]) -> Fallible<Mode> {
+        match words {
+            [plugin, rest @ ..] => Ok(Mode::Command(Invocation {
+                plugin: plugin.clone(),
+                command: rest.first().cloned(),
+                args: rest.iter().skip(1).cloned().collect(),
+            })),
+            [] => Err(USAGE.into()),
         }
     }
 }
@@ -28,6 +53,8 @@ pub struct Config {
 }
 
 impl Config {
+    pub const TEMPLATE: &str = "# vault = \"~/notes\"\n";
+
     pub fn parse(text: Option<String>) -> Fallible<Config> {
         match text {
             Some(text) => Ok(toml::from_str(&text)?),

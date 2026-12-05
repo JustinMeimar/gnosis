@@ -1,3 +1,5 @@
+use crate::app::{Conversation, Reply};
+use crate::editor::Editor;
 use crate::widget::Widget;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
@@ -12,22 +14,18 @@ use ratatui::{DefaultTerminal, Frame};
 use std::f64::consts::TAU;
 use std::io;
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 const FRAME: Duration = Duration::from_millis(80);
 const PULSE_MILLIS: u128 = 1600;
 const LIST_WIDTH: u16 = 28;
 
-pub enum Reply {
-    Answer(String),
-    Abort,
-}
-
 pub enum Action {
     Up,
     Down,
     Enter,
+    Settings,
+    Config,
     Quit,
 }
 
@@ -39,15 +37,11 @@ pub struct Row<'a> {
 
 pub struct Screen {
     terminal: DefaultTerminal,
-    editor: String,
+    editor: Editor,
 }
 
-impl Screen {
-    pub fn new(terminal: DefaultTerminal, editor: String) -> Screen {
-        Screen { terminal, editor }
-    }
-
-    pub fn ask(&mut self, title: &str, question: &str) -> io::Result<Reply> {
+impl Conversation for Screen {
+    fn ask(&mut self, title: &str, question: &str) -> io::Result<Reply> {
         let mut input = String::new();
         loop {
             self.terminal.draw(|frame| {
@@ -70,15 +64,19 @@ impl Screen {
         }
     }
 
-    pub fn edit(&mut self, path: &Path) -> io::Result<()> {
+    fn edit(&mut self, path: &Path) -> io::Result<()> {
         ratatui::restore();
-        let mut words = self.editor.split_whitespace();
-        let program = words.next().unwrap_or("vi");
-        let status = Command::new(program).args(words).arg(path).status();
+        let opened = self.editor.open(path);
         terminal::enable_raw_mode()?;
         execute!(io::stdout(), terminal::EnterAlternateScreen)?;
         self.terminal.clear()?;
-        status.map(drop)
+        opened
+    }
+}
+
+impl Screen {
+    pub fn new(terminal: DefaultTerminal, editor: Editor) -> Screen {
+        Screen { terminal, editor }
     }
 
     pub fn browse(
@@ -108,6 +106,8 @@ impl Screen {
                         return Ok(Action::Down);
                     }
                     KeyCode::Enter => return Ok(Action::Enter),
+                    KeyCode::Char('e') => return Ok(Action::Settings),
+                    KeyCode::Char('c') => return Ok(Action::Config),
                     KeyCode::Char('q') | KeyCode::Esc => {
                         return Ok(Action::Quit);
                     }
@@ -159,8 +159,10 @@ impl Overview<'_> {
             let [area] = Layout::vertical([widget.height()]).areas(side);
             widget.render(area, buf);
         }
-        Paragraph::new("gnosis · ↑↓ select · enter run · q quit")
-            .render(footer, buf);
+        Paragraph::new(
+            "gnosis · ↑↓ select · enter run · e settings · c config · q quit",
+        )
+        .render(footer, buf);
     }
 
     fn render_plugin_list(&self, area: Rect, buf: &mut Buffer) {
