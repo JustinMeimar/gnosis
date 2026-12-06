@@ -37,6 +37,9 @@ fn main() -> ExitCode {
 
 fn run() -> Fallible<()> {
     let environment = Environment::current()?;
+    /// NOTE(refactor): This seems like the Environment struct
+    /// could simply hold a field for Editor, and never have 
+    /// it as an intemediate String type. 
     let editor = Editor::new(environment.editor.clone());
     let Some(command) = CliCommand::parse(&environment.args) else {
         let mut screen = Screen::new(ratatui::init(), editor);

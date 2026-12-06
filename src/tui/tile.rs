@@ -1,19 +1,13 @@
 use crate::tui::dashboard::TileSize;
-use crate::widget::{ListEntry, RowMark, Widget, WidgetView};
+use crate::widget::{SpanStyle, Widget, WidgetLine, WidgetSpan};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, Gauge, List, ListItem, ListState, Paragraph, Sparkline,
-    StatefulWidget, Widget as _, Wrap,
-};
+use ratatui::widgets::{Block, Paragraph, Widget as _};
 
-const BORDER: usize = 2;
-const MARK_WIDTH: usize = 2;
+const BORDER: u16 = 1;
 const MIN_WIDTH: usize = 16;
-const TEXT_WIDTH: usize = 60;
-const GAUGE_WIDTH: usize = 30;
 const SHADES: [Color; 5] = [
     Color::DarkGray,
     Color::Rgb(14, 68, 41),
@@ -28,8 +22,9 @@ pub struct DashboardTile {
     pub widget: Widget,
 }
 
-/// How a tile is drawn this frame: its border, the highlighted list
-/// row when focused, and the current pulse for attention marks.
+/// How a tile is drawn this frame: its border, the highlighted
+/// selectable span when focused, and the current pulse for
+/// attention spans.
 pub struct TileLook {
     pub border: Style,
     pub cursor: Option<usize>,
@@ -37,44 +32,19 @@ pub struct TileLook {
 }
 
 impl DashboardTile {
-    /// The cells needed to show all of the widget, text wrapped at
-    /// TEXT_WIDTH.
+    /// The cells needed to show every line unwrapped.
     pub fn size(&self) -> TileSize {
-        let widest = |lines: &mut dyn Iterator<Item = &str>| {
-            lines
-                .map(|line| Line::from(line).width())
-                .max()
-                .unwrap_or(0)
-        };
-        let (width, height) = match &self.widget.view {
-            WidgetView::Text { body } => {
-                let width = widest(&mut body.lines()).min(TEXT_WIDTH);
-                let height = Paragraph::new(body.as_str())
-                    .wrap(Wrap { trim: false })
-                    .line_count(fit(width));
-                (width, height)
-            }
-            WidgetView::List { items } => {
-                let marks = match items.iter().any(|item| item.mark().is_some())
-                {
-                    true => MARK_WIDTH,
-                    false => 0,
-                };
-                (
-                    widest(&mut items.iter().map(ListEntry::text)) + marks,
-                    items.len(),
-                )
-            }
-            WidgetView::Grid { rows } => {
-                (rows.iter().map(Vec::len).max().unwrap_or(0) * 2, rows.len())
-            }
-            WidgetView::Sparkline { values } => (values.len(), 4),
-            WidgetView::Gauge { .. } => (GAUGE_WIDTH, 1),
-        };
+        let widest = self
+            .widget
+            .lines
+            .iter()
+            .map(line_width)
+            .max()
+            .unwrap_or(0);
         let title = Line::from(self.widget.title.as_str()).width();
         TileSize {
-            width: fit(width.max(title).max(MIN_WIDTH) + BORDER),
-            height: fit(height + BORDER),
+            width: fit(widest.max(title).max(MIN_WIDTH)) + 2 * BORDER,
+            height: fit(self.widget.lines.len()) + 2 * BORDER,
         }
     }
 
@@ -82,80 +52,74 @@ impl DashboardTile {
         let block = Block::bordered()
             .border_style(look.border)
             .title(self.widget.title.as_str());
-        match &self.widget.view {
-            WidgetView::Text { body } => Paragraph::new(body.as_str())
-                .wrap(Wrap { trim: false })
-                .block(block)
-                .render(area, buf),
-            WidgetView::List { items } => {
-                let list = List::new(list_items(items, look.glow))
-                    .block(block)
-                    .highlight_style(
-                        Style::new().add_modifier(Modifier::REVERSED),
-                    );
-                let mut state = ListState::default().with_selected(look.cursor);
-                StatefulWidget::render(list, area, buf, &mut state);
-            }
-            WidgetView::Grid { rows } => Paragraph::new(grid_lines(rows))
-                .block(block)
-                .render(area, buf),
-            WidgetView::Sparkline { values } => Sparkline::default()
-                .data(values.iter().copied())
-                .block(block)
-                .render(area, buf),
-            WidgetView::Gauge { ratio, label } => {
-                let gauge = Gauge::default()
-                    .ratio(ratio.clamp(0.0, 1.0))
-                    .block(block);
-                match label {
-                    Some(label) => {
-                        gauge.label(label.as_str()).render(area, buf)
+        let mut selectable = 0;
+        let lines: Vec<Line> = self
+            .widget
+            .lines
+            .iter()
+            .map(|line| {
+                Line::from_iter(line.spans().iter().map(|span| {
+                    let mut style = span_style(span, look.glow);
+                    if span.value().is_some() {
+                        if look.cursor == Some(selectable) {
+                            style = style.add_modifier(Modifier::REVERSED);
+                        }
+                        selectable += 1;
                     }
-                    None => gauge.render(area, buf),
+                    Span::styled(span.text(), style)
+                }))
+            })
+            .collect();
+        Paragraph::new(lines).block(block).render(area, buf);
+    }
+
+    /// Where each selectable span sits on screen when the tile fills
+    /// `area`, in reading order.
+    pub fn targets(&self, area: Rect) -> Vec<Rect> {
+        let mut targets = Vec::new();
+        for (row, line) in self.widget.lines.iter().enumerate() {
+            let mut column = 0;
+            for span in line.spans() {
+                let width = fit(Span::raw(span.text()).width());
+                if span.value().is_some() {
+                    targets.push(Rect::new(
+                        area.x + BORDER + column,
+                        area.y + BORDER + fit(row),
+                        width,
+                        1,
+                    ));
                 }
+                column += width;
             }
         }
+        targets
     }
 }
 
-/// Marked rows get a symbol and color; when any row is marked the
-/// rest are indented to line up.
-fn list_items(items: &[ListEntry], glow: Color) -> Vec<ListItem<'_>> {
-    let marked = items.iter().any(|item| item.mark().is_some());
-    items
+fn line_width(line: &WidgetLine) -> usize {
+    line.spans()
         .iter()
-        .map(|item| {
-            let (symbol, style) = match item.mark() {
-                Some(RowMark::Attention) => ("● ", Style::new().fg(glow)),
-                Some(RowMark::Error) => ("✗ ", Style::new().fg(Color::Red)),
-                None if marked => ("  ", Style::new()),
-                None => ("", Style::new()),
-            };
-            ListItem::new(format!("{symbol}{}", item.text())).style(style)
-        })
-        .collect()
+        .map(|span| Span::raw(span.text()).width())
+        .sum()
+}
+
+fn span_style(span: &WidgetSpan, glow: Color) -> Style {
+    let style = match span.style() {
+        Some(SpanStyle::Attention) => Style::new().fg(glow),
+        Some(SpanStyle::Error) => Style::new().fg(Color::Red),
+        Some(SpanStyle::Dim) => Style::new().fg(Color::DarkGray),
+        None => Style::new(),
+    };
+    match span.shade() {
+        Some(level) => style.bg(shade(level)),
+        None => style,
+    }
+}
+
+fn shade(level: f64) -> Color {
+    SHADES[(level.clamp(0.0, 1.0) * 4.0).ceil() as usize]
 }
 
 fn fit(cells: usize) -> u16 {
     u16::try_from(cells).unwrap_or(u16::MAX)
-}
-
-fn grid_lines(rows: &[Vec<f64>]) -> Vec<Line<'static>> {
-    rows.iter()
-        .map(|row| {
-            Line::from(
-                row.iter()
-                    .map(|&value| grid_cell(value))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect()
-}
-
-fn grid_cell(value: f64) -> Span<'static> {
-    if value < 0.0 {
-        return Span::raw("  ");
-    }
-    let shade = (value.min(1.0) * 4.0).ceil() as usize;
-    Span::styled("■ ", Style::new().fg(SHADES[shade]))
 }

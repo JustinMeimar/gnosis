@@ -185,9 +185,9 @@ impl BrowseView<'_> {
         }
     }
 
-    /// Up and down walk the focused list's rows first and cross to
-    /// the next tile at its edge, landing on the row nearest the
-    /// edge crossed.
+    /// The cursor moves to the nearest selectable span that way in
+    /// the focused tile, else crosses to the neighboring tile and
+    /// lands on its span nearest the edge crossed.
     fn focus_move(
         &self,
         toward: Direction,
@@ -197,22 +197,18 @@ impl BrowseView<'_> {
             .tiles
             .iter()
             .position(|tile| Some(tile.entry) == self.focus)?;
-        let rows = self.tiles[from].widget.entries().len();
-        match toward {
-            Direction::Down if self.cursor + 1 < rows => {
-                return Some((self.tiles[from].entry, self.cursor + 1));
-            }
-            Direction::Up if self.cursor > 0 => {
-                return Some((self.tiles[from].entry, self.cursor - 1));
-            }
-            _ => {}
+        let targets = self.tiles[from].targets(*placed.get(from)?);
+        if targets.get(self.cursor).is_some()
+            && let Some(next) =
+                dashboard::neighbor(&targets, self.cursor, toward)
+        {
+            return Some((self.tiles[from].entry, next));
         }
-        let tile = &self.tiles[dashboard::neighbor(placed, from, toward)?];
-        let cursor = match toward {
-            Direction::Up => tile.widget.entries().len().saturating_sub(1),
-            _ => 0,
-        };
-        Some((tile.entry, cursor))
+        let origin = targets.get(self.cursor).unwrap_or(&placed[from]);
+        let to = dashboard::neighbor(placed, from, toward)?;
+        let arrivals = self.tiles[to].targets(placed[to]);
+        let cursor = dashboard::landing(&arrivals, *origin, toward);
+        Some((self.tiles[to].entry, cursor.unwrap_or(0)))
     }
 
     fn render(&self, frame: &mut Frame, glow: Color) -> Vec<Rect> {

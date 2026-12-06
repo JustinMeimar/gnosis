@@ -1,88 +1,113 @@
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 
-/// What a plugin's `widget` function returns: a title and one of
-/// a few display kinds. Front ends decide how to draw it.
+const ERROR_WIDTH: usize = 60;
+
+/// What a plugin's `widget` function returns: a title and lines of
+/// text. Spans carrying a `value` are what the cursor rests on and
+/// what `activate` receives. Plugins do all layout themselves.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Widget {
     #[serde(default)]
     pub title: String,
-    #[serde(flatten)]
-    pub view: WidgetView,
+    #[serde(default)]
+    pub lines: Vec<WidgetLine>,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum WidgetView {
-    Text { body: String },
-    List { items: Vec<ListEntry> },
-    Grid { rows: Vec<Vec<f64>> },
-    Sparkline { values: Vec<u64> },
-    Gauge { ratio: f64, label: Option<String> },
-}
-
-/// A row of a list widget: plain text, or a table whose `value`
-/// (default: the text) is what `activate` receives when the row is
-/// chosen, with an optional mark drawn before it.
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
-pub enum ListEntry {
+pub enum WidgetLine {
+    Spans(Vec<WidgetSpan>),
+    Single(WidgetSpan),
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(untagged)]
+pub enum WidgetSpan {
     Plain(String),
-    Labeled {
+    Styled {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        mark: Option<RowMark>,
+        style: Option<SpanStyle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shade: Option<f64>,
     },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
-pub enum RowMark {
+pub enum SpanStyle {
     Attention,
     Error,
+    Dim,
 }
 
-impl ListEntry {
+impl WidgetLine {
+    pub fn spans(&self) -> &[WidgetSpan] {
+        match self {
+            WidgetLine::Spans(spans) => spans,
+            WidgetLine::Single(span) => std::slice::from_ref(span),
+        }
+    }
+}
+
+impl WidgetSpan {
     pub fn text(&self) -> &str {
         match self {
-            ListEntry::Plain(text) | ListEntry::Labeled { text, .. } => text,
+            WidgetSpan::Plain(text) | WidgetSpan::Styled { text, .. } => text,
         }
     }
 
-    pub fn value(&self) -> &str {
+    pub fn value(&self) -> Option<&str> {
         match self {
-            ListEntry::Labeled {
-                value: Some(value), ..
-            } => value,
-            _ => self.text(),
+            WidgetSpan::Styled { value, .. } => value.as_deref(),
+            WidgetSpan::Plain(_) => None,
         }
     }
 
-    pub fn mark(&self) -> Option<RowMark> {
+    pub fn style(&self) -> Option<SpanStyle> {
         match self {
-            ListEntry::Labeled { mark, .. } => *mark,
-            ListEntry::Plain(_) => None,
+            WidgetSpan::Styled { style, .. } => *style,
+            WidgetSpan::Plain(_) => None,
+        }
+    }
+
+    pub fn shade(&self) -> Option<f64> {
+        match self {
+            WidgetSpan::Styled { shade, .. } => *shade,
+            WidgetSpan::Plain(_) => None,
         }
     }
 }
 
 impl Widget {
-    /// The rows a cursor can rest on; empty unless a list.
-    pub fn entries(&self) -> &[ListEntry] {
-        match &self.view {
-            WidgetView::List { items } => items,
-            _ => &[],
-        }
+    /// The values of the spans a cursor can rest on, in reading order.
+    pub fn values(&self) -> impl Iterator<Item = &str> {
+        self.lines
+            .iter()
+            .flat_map(WidgetLine::spans)
+            .filter_map(WidgetSpan::value)
     }
 
     pub fn error(plugin: &str, error: &dyn Display) -> Widget {
+        let text = error.to_string().replace('\t', "  ");
         Widget {
             title: format!("{plugin} ✗"),
-            view: WidgetView::Text {
-                body: error.to_string().replace('\t', "  "),
-            },
+            lines: text
+                .lines()
+                .flat_map(|line| wrap(line, ERROR_WIDTH))
+                .map(|line| WidgetLine::Single(WidgetSpan::Plain(line)))
+                .collect(),
         }
+    }
+}
+
+fn wrap(line: &str, width: usize) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    match chars.is_empty() {
+        true => vec![String::new()],
+        false => chars.chunks(width).map(String::from_iter).collect(),
     }
 }

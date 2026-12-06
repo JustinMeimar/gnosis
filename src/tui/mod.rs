@@ -112,7 +112,6 @@ impl Browser<'_> {
 
     fn focused_value(&self, index: usize) -> Option<String> {
         let widget = self.session.entries()[index].panel()?;
-        let row = widget.entries().get(self.cursor)?;
-        Some(row.value().to_string())
+        widget.values().nth(self.cursor).map(String::from)
     }
 }

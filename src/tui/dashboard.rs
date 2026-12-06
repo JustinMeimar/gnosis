@@ -114,15 +114,43 @@ pub fn neighbor(
         .map(|(_, index)| index)
 }
 
+/// The rect an arrival from `origin` heading `toward` lands on:
+/// nearest the edge crossed, then nearest the line of travel.
+pub fn landing(rects: &[Rect], origin: Rect, toward: Direction) -> Option<usize> {
+    let middle_x = origin.x + origin.width / 2;
+    let middle_y = origin.y + origin.height / 2;
+    rects
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, rect)| match toward {
+            Direction::Down => {
+                (rect.top(), beside(rect.left(), rect.right(), middle_x))
+            }
+            Direction::Up => (
+                u16::MAX - rect.bottom(),
+                beside(rect.left(), rect.right(), middle_x),
+            ),
+            Direction::Right => {
+                (rect.left(), beside(rect.top(), rect.bottom(), middle_y))
+            }
+            Direction::Left => (
+                u16::MAX - rect.right(),
+                beside(rect.top(), rect.bottom(), middle_y),
+            ),
+        })
+        .map(|(index, _)| index)
+}
+
+/// How far `point` lies outside the span from `start` to `end`.
+fn beside(start: u16, end: u16, point: u16) -> u16 {
+    point.saturating_sub(end.saturating_sub(1)) + start.saturating_sub(point)
+}
+
 /// Gap along the direction of travel, then how far `to` sits from
 /// the line through `from`'s center; None when `to` is not that way.
 fn distance(from: &Rect, to: &Rect, toward: Direction) -> Option<(u16, u16)> {
     let middle_x = from.x + from.width / 2;
     let middle_y = from.y + from.height / 2;
-    let beside = |start: u16, end: u16, point: u16| {
-        point.saturating_sub(end.saturating_sub(1))
-            + start.saturating_sub(point)
-    };
     let overlaps = from.left() < to.right() && to.left() < from.right();
     match toward {
         Direction::Right if to.left() >= from.right() => Some((

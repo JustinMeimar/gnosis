@@ -77,13 +77,13 @@ return {
 
   widget = function(g)
     local now = os.time()
-    local items = {}
+    local lines = {}
     for i, file in ipairs(recent(g)) do
-      items[i] = {
+      lines[i] = {
         text = ("%4s  %s"):format(age(now - file.modified), abbreviate(file.path)),
         value = file.path,
       }
     end
-    return { kind = "list", title = "recent", items = items }
+    return { title = "recent", lines = lines }
   end,
 }

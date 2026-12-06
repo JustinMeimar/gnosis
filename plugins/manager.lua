@@ -1,6 +1,6 @@
 -- Lists every plugin; enter opens its settings, t turns it on or off.
 
-local MARKS = { waiting = "attention", broken = "error" }
+local MARKS = { waiting = { "● ", "attention" }, broken = { "✗ ", "error" }, disabled = { "  ", "dim" } }
 
 local function find(g, name)
   for _, plugin in ipairs(g.plugins.list()) do
@@ -43,14 +43,11 @@ return {
   },
 
   widget = function(g)
-    local items = {}
+    local lines = {}
     for i, plugin in ipairs(g.plugins.list()) do
-      items[i] = {
-        text = plugin.state == "disabled" and plugin.name .. "  off" or plugin.name,
-        value = plugin.name,
-        mark = MARKS[plugin.state],
-      }
+      local mark = MARKS[plugin.state] or { "  " }
+      lines[i] = { text = mark[1] .. plugin.name, value = plugin.name, style = mark[2] }
     end
-    return { kind = "list", title = "plugins", items = items }
+    return { title = "plugins", lines = lines }
   end,
 }
