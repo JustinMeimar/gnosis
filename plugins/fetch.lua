@@ -1,23 +1,61 @@
--- A fastfetch for the vault: shaded pixel art beside vault statistics.
+-- A fastfetch for the vault: half-block pixel art beside vault statistics.
 
-local LOGO = {
-  "    ...    ",
-  "  ..   ..  ",
-  " .  :::  . ",
-  ".  :#@#:  .",
-  " .  :::  . ",
-  "  ..   ..  ",
-  "    ...    ",
+local PALETTE = {
+  a = "#181818",
+  b = "#f8f8f8",
+  c = "#a8d8b8",
+  d = "#282828",
+  e = "#482808",
+  f = "#d8d8d8",
+  g = "#5868a8",
+  h = "#381808",
+  i = "#98b898",
+  j = "#080808",
+  k = "#c8b8a8",
+  l = "#585858",
 }
-local SHADES = { ["."] = 0.25, [":"] = 0.5, ["#"] = 1, ["@"] = 0 }
+local PIXELS = {
+  "      eeeeeee       ",
+  "     eeeeeeeee      ",
+  " ccaeeeeeeeeeee aca ",
+  " iiiihheeeeeehccaaa ",
+  "  abbbhheeehhcfbbb  ",
+  " fbbbbbachhcabbbbbb ",
+  "abbbbbbbccccfbbbbaba",
+  "fbabbbbbccccfbbbbbbb",
+  "faabbbbbccccfbbbbbbb",
+  "abbbbbbbclacfbbbbbbb",
+  " fbbbbbcikkkifbbbbb ",
+  " cffbbccaaaacifbbba ",
+  " ccccccccaacccccccc ",
+  " cccccccccccccccccc ",
+  " ccccaaaaaddddccccc ",
+  "aaaaaaaaaaddddddddc ",
+  "aaaaaaaaaaddddddddd ",
+  "aaaaaaaggjgggdddddd ",
+  "aaaaaaagjjjjgdddddd ",
+  "aaaaaaaggggggdddddd ",
+  "aaaaaaaaaaddddddddd ",
+  "aaaaaaaaaaddddddddd ",
+}
 
-local function pixels(row)
+local function cell(top, bottom)
+  if top and bottom then
+    return { text = "▀", fg = top, bg = bottom }
+  elseif top or bottom then
+    return { text = top and "▀" or "▄", fg = top or bottom }
+  end
+  return " "
+end
+
+local function pixels(upper, lower)
   local spans = {}
-  for cell in row:gmatch(".") do
-    spans[#spans + 1] = SHADES[cell] and { text = "  ", shade = SHADES[cell] } or "  "
+  for x = 1, #upper do
+    spans[x] = cell(PALETTE[upper:sub(x, x)], PALETTE[lower:sub(x, x)])
   end
   return spans
 end
+
 
 local function stats(g)
   local notes, words, links, tags, other = 0, 0, 0, 0, 0
@@ -57,9 +95,11 @@ end
 return {
   widget = function(g)
     local lines, facts = {}, stats(g)
-    for i, row in ipairs(LOGO) do
-      local line = pixels(row)
-      local stat = facts[i]
+    local rows = (#PIXELS + 1) // 2
+    local offset = (rows - #facts) // 2
+    for i = 1, rows do
+      local line = pixels(PIXELS[2 * i - 1], PIXELS[2 * i] or "")
+      local stat = facts[i - offset]
       if stat then
         line[#line + 1] = "  "
         line[#line + 1] = { text = ("%-8s"):format(stat[1]), style = "dim" }

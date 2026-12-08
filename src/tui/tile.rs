@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Widget as _};
 
 const BORDER: u16 = 1;
+const FOCUS: Color = Color::Rgb(255, 215, 60);
 const MIN_WIDTH: usize = 16;
 const SHADES: [Color; 5] = [
     Color::DarkGray,
@@ -17,21 +18,12 @@ const SHADES: [Color; 5] = [
 ];
 
 /// The widget of the plugin entry at index `entry`.
-pub struct DashboardTile {
+pub struct DashboardTile<'a> {
     pub entry: usize,
-    pub widget: Widget,
+    pub widget: &'a Widget,
 }
 
-/// How a tile is drawn this frame: its border, the highlighted
-/// selectable span when focused, and the current pulse for
-/// attention spans.
-pub struct TileLook {
-    pub border: Style,
-    pub cursor: Option<usize>,
-    pub glow: Color,
-}
-
-impl DashboardTile {
+impl DashboardTile<'_> {
     /// The cells needed to show every line unwrapped.
     pub fn size(&self) -> TileSize {
         let widest = self
@@ -48,9 +40,20 @@ impl DashboardTile {
         }
     }
 
-    pub fn render(&self, area: Rect, buf: &mut Buffer, look: &TileLook) {
+    pub fn render(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        focused_cursor: Option<usize>,
+        glow: Color,
+    ) {
+        let border = if focused_cursor.is_some() {
+            Style::new().fg(FOCUS)
+        } else {
+            Style::new()
+        };
         let block = Block::bordered()
-            .border_style(look.border)
+            .border_style(border)
             .title(self.widget.title.as_str());
         let mut selectable = 0;
         let lines: Vec<Line> = self
@@ -59,9 +62,9 @@ impl DashboardTile {
             .iter()
             .map(|line| {
                 Line::from_iter(line.spans().iter().map(|span| {
-                    let mut style = span_style(span, look.glow);
+                    let mut style = span_style(span, glow);
                     if span.value().is_some() {
-                        if look.cursor == Some(selectable) {
+                        if focused_cursor == Some(selectable) {
                             style = style.add_modifier(Modifier::REVERSED);
                         }
                         selectable += 1;
@@ -104,16 +107,38 @@ fn line_width(line: &WidgetLine) -> usize {
 }
 
 fn span_style(span: &WidgetSpan, glow: Color) -> Style {
-    let style = match span.style() {
+    let WidgetSpan::Styled {
+        style,
+        shade: shade_level,
+        fg: foreground,
+        bg: background,
+        ..
+    } = span
+    else {
+        return Style::default();
+    };
+    let mut style = match style {
         Some(SpanStyle::Attention) => Style::new().fg(glow),
         Some(SpanStyle::Error) => Style::new().fg(Color::Red),
         Some(SpanStyle::Dim) => Style::new().fg(Color::DarkGray),
         None => Style::new(),
     };
-    match span.shade() {
-        Some(level) => style.bg(shade(level)),
-        None => style,
+    if let Some(level) = shade_level {
+        style = style.bg(shade(*level));
     }
+    if let Some(color) = foreground
+        .as_deref()
+        .and_then(|color| color.parse().ok())
+    {
+        style = style.fg(color);
+    }
+    if let Some(color) = background
+        .as_deref()
+        .and_then(|color| color.parse().ok())
+    {
+        style = style.bg(color);
+    }
+    style
 }
 
 fn shade(level: f64) -> Color {

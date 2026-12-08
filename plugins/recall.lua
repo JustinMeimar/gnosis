@@ -2,7 +2,7 @@
 
 local DAY = 86400
 
-local config = settings { intervals = { 1, 2, 4, 8, 16, 32 }, per_session = 5 }
+local config = ...
 
 local function cards(g)
   local found = {}
@@ -106,8 +106,6 @@ local function calendar(g)
 end
 
 return {
-  every = "1d",
-
   run = review,
 
   commands = {

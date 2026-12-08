@@ -1,8 +1,8 @@
-use crate::editor::Editor;
-use crate::host::RESERVED_KEYS;
-use crate::session::{Conversation, UserReply};
+use crate::environment::Editor;
+use crate::plugin::RESERVED_KEYS;
+use crate::session::Conversation;
 use crate::tui::dashboard::{self, Direction};
-use crate::tui::tile::{DashboardTile, TileLook};
+use crate::tui::tile::DashboardTile;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::crossterm::{execute, terminal};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 
 const FRAME: Duration = Duration::from_millis(80);
 const PULSE_MILLIS: u128 = 1600;
-const FOCUS: Color = Color::Rgb(255, 215, 60);
 
 pub enum BrowseAction {
     Focus { entry: usize, cursor: usize },
@@ -31,7 +30,7 @@ pub enum BrowseAction {
 /// Everything the browse screen shows: the tiles, which one has
 /// focus, the row `cursor` within it, and the keys its plugin binds.
 pub struct BrowseView<'a> {
-    pub tiles: &'a [DashboardTile],
+    pub tiles: &'a [DashboardTile<'a>],
     pub focus: Option<usize>,
     pub cursor: usize,
     pub keys: &'a [(char, String)],
@@ -43,7 +42,11 @@ pub struct Screen {
 }
 
 impl Conversation for Screen {
-    fn ask(&mut self, title: &str, question: &str) -> io::Result<UserReply> {
+    fn ask(
+        &mut self,
+        title: &str,
+        question: &str,
+    ) -> io::Result<Option<String>> {
         let mut input = String::new();
         loop {
             self.terminal.draw(|frame| {
@@ -57,8 +60,8 @@ impl Conversation for Screen {
                     .render(frame.area(), frame.buffer_mut())
             })?;
             match Self::next_key()?.code {
-                KeyCode::Enter => return Ok(UserReply::Answer(input)),
-                KeyCode::Esc => return Ok(UserReply::Abort),
+                KeyCode::Enter => return Ok(Some(input)),
+                KeyCode::Esc => return Ok(None),
                 KeyCode::Backspace => _ = input.pop(),
                 KeyCode::Char(c) => input.push(c),
                 _ => {}
@@ -71,7 +74,7 @@ impl Conversation for Screen {
         title: &str,
         prompt: &str,
         options: &[String],
-    ) -> io::Result<UserReply> {
+    ) -> io::Result<Option<String>> {
         let mut selected = 0;
         loop {
             self.terminal.draw(|frame| {
@@ -97,10 +100,10 @@ impl Conversation for Screen {
             })?;
             match Self::next_key()?.code {
                 KeyCode::Enter => {
-                    return Ok(UserReply::Answer(options[selected].clone()));
+                    return Ok(Some(options[selected].clone()));
                 }
                 KeyCode::Esc | KeyCode::Char('q') => {
-                    return Ok(UserReply::Abort);
+                    return Ok(None);
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
                     selected = selected.saturating_sub(1)
@@ -220,19 +223,8 @@ impl BrowseView<'_> {
             self.tiles.iter().map(DashboardTile::size).collect();
         let placed = dashboard::arrange(&sizes, body);
         for (tile, rect) in self.tiles.iter().zip(&placed) {
-            let look = match Some(tile.entry) == self.focus {
-                true => TileLook {
-                    border: Style::new().fg(FOCUS),
-                    cursor: Some(self.cursor),
-                    glow,
-                },
-                false => TileLook {
-                    border: Style::new(),
-                    cursor: None,
-                    glow,
-                },
-            };
-            tile.render(*rect, buf, &look);
+            let focused = Some(tile.entry) == self.focus;
+            tile.render(*rect, buf, focused.then_some(self.cursor), glow);
         }
         let bound = self
             .keys

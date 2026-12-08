@@ -1,0 +1,9 @@
+every = "1d"
+
+[capabilities]
+files = ["read"]
+creates = "Goals"
+interactions = ["open"]
+
+[settings]
+dir = "Goals"

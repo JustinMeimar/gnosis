@@ -1,0 +1,2 @@
+[capabilities]
+plugins = ["list", "enable", "configure"]

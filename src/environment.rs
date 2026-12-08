@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, serde::Serialize, Default)]
 pub struct Config {
     vault: Option<PathBuf>,
     #[serde(default)]
@@ -13,8 +14,6 @@ pub struct Config {
 }
 
 impl Config {
-    pub const TEMPLATE: &str = "# vault = \"~/notes\"\n# disabled = []\n";
-
     /// The config text with `plugin` added to or removed from
     /// `disabled`, keeping the rest of the file as written.
     pub fn with_plugin_enabled(
@@ -34,18 +33,11 @@ impl Config {
         }
         Ok(document.to_string())
     }
-
-    pub fn parse(text: Option<String>) -> Fallible<Config> {
-        match text {
-            Some(text) => Ok(toml::from_str(&text)?),
-            None => Ok(Config::default()),
-        }
-    }
 }
 
 pub struct Environment {
     pub args: Vec<String>,
-    pub editor: String,
+    pub editor: Editor,
     home: Option<PathBuf>,
     xdg_config_home: Option<PathBuf>,
     current_dir: PathBuf,
@@ -55,7 +47,7 @@ impl Environment {
     pub fn current() -> io::Result<Environment> {
         Ok(Environment {
             args: env::args().skip(1).collect(),
-            editor: env::var("EDITOR").unwrap_or_else(|_| "vi".into()),
+            editor: Editor(env::var("EDITOR").unwrap_or_else(|_| "vi".into())),
             home: env::var_os("HOME").map(PathBuf::from),
             xdg_config_home: env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
             current_dir: env::current_dir()?,
@@ -94,5 +86,20 @@ impl Environment {
             Ok(rest) => Ok(self.home()?.join(rest)),
             Err(_) => Ok(path.to_path_buf()),
         }
+    }
+}
+
+#[derive(Clone)]
+pub struct Editor(String);
+
+impl Editor {
+    pub fn open(&self, path: &Path) -> io::Result<()> {
+        let mut words = self.0.split_whitespace();
+        let program = words.next().unwrap_or("vi");
+        Command::new(program)
+            .args(words)
+            .arg(path)
+            .status()
+            .map(drop)
     }
 }

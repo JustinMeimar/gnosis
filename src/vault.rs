@@ -1,9 +1,10 @@
 use crate::Fallible;
-use crate::data_file::DataFile;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use serde::de::DeserializeOwned;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io;
+use std::fs;
+use std::io::{self, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use walkdir::{DirEntry, WalkDir};
@@ -25,17 +26,15 @@ impl Vault {
         &self.root
     }
 
-    pub fn state_file(&self, plugin: &str) -> DataFile {
-        DataFile::new(
-            self.root
-                .join(GNOSIS_DIR)
-                .join("state")
-                .join(format!("{plugin}.json")),
-        )
+    pub fn state_file(&self, plugin: &str) -> PathBuf {
+        self.root
+            .join(GNOSIS_DIR)
+            .join("state")
+            .join(format!("{plugin}.json"))
     }
 
-    pub fn runs_file(&self) -> DataFile {
-        DataFile::new(self.root.join(GNOSIS_DIR).join("runs.json"))
+    pub fn runs_file(&self) -> PathBuf {
+        self.root.join(GNOSIS_DIR).join("runs.json")
     }
 
     pub fn create_new_files(
@@ -43,7 +42,7 @@ impl Vault {
         files: BTreeMap<VaultPath, String>,
     ) -> Fallible<()> {
         for (path, text) in files {
-            DataFile::new(path.under(&self.root)).create_new(&text)?;
+            create_new(&path.under(&self.root), &text)?;
         }
         Ok(())
     }
@@ -52,13 +51,16 @@ impl Vault {
 /// A path relative to the vault root that a plugin may name.
 /// Parsing rejects absolute paths, `..`, and hidden components, so
 /// holding one means the path stays inside the vault.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+#[serde(try_from = "String")]
 pub struct VaultPath(PathBuf);
 
-impl VaultPath {
-    pub fn parse(text: &str) -> io::Result<VaultPath> {
+impl TryFrom<String> for VaultPath {
+    type Error = io::Error;
+
+    fn try_from(text: String) -> io::Result<Self> {
         let mut clean = PathBuf::new();
-        for component in Path::new(text).components() {
+        for component in Path::new(&text).components() {
             match component {
                 Component::Normal(part)
                     if !part.to_string_lossy().starts_with('.') =>
@@ -74,7 +76,9 @@ impl VaultPath {
             false => Ok(VaultPath(clean)),
         }
     }
+}
 
+impl VaultPath {
     pub fn under(&self, root: &Path) -> PathBuf {
         root.join(&self.0)
     }
@@ -171,11 +175,11 @@ impl FileAccess {
         }
     }
 
-    pub fn list(&self) -> io::Result<Vec<VaultPath>> {
+    pub fn list(&self) -> io::Result<BTreeSet<VaultPath>> {
         let visible = |entry: &DirEntry| {
             !entry.file_name().to_string_lossy().starts_with('.')
         };
-        let mut found = Vec::new();
+        let mut found = BTreeSet::new();
         for entry in WalkDir::new(&self.root)
             .min_depth(1)
             .into_iter()
@@ -185,9 +189,55 @@ impl FileAccess {
             if entry.file_type().is_file()
                 && let Ok(relative) = entry.path().strip_prefix(&self.root)
             {
-                found.push(VaultPath(relative.to_path_buf()));
+                found.insert(VaultPath(relative.to_path_buf()));
             }
         }
         Ok(found)
+    }
+}
+
+pub fn read_text(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn load_json_or_default<T: DeserializeOwned + Default>(
+    path: &Path,
+) -> Fallible<T> {
+    match read_text(path)? {
+        Some(text) => Ok(serde_json::from_str(&text)?),
+        None => Ok(T::default()),
+    }
+}
+
+pub fn save_json(path: &Path, value: &impl Serialize) -> Fallible<()> {
+    Ok(write_text(path, &serde_json::to_string_pretty(value)?)?)
+}
+
+pub fn write_text(path: &Path, text: &str) -> io::Result<()> {
+    create_parent(path)?;
+    fs::write(path, text)
+}
+
+pub fn create_new(path: &Path, text: &str) -> io::Result<()> {
+    create_parent(path)?;
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut file) => file.write_all(text.as_bytes()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn create_parent(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(parent) => fs::create_dir_all(parent),
+        None => Ok(()),
     }
 }

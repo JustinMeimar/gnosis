@@ -5,49 +5,22 @@ use chrono::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy)]
-enum Unit {
-    Minute,
-    Hour,
-    Day,
-    Week,
-}
-
-impl Unit {
-    fn parse(suffix: &str) -> Option<Unit> {
-        match suffix {
-            "m" => Some(Unit::Minute),
-            "h" => Some(Unit::Hour),
-            "d" => Some(Unit::Day),
-            "w" => Some(Unit::Week),
-            _ => None,
-        }
-    }
-
-    fn length(self) -> TimeDelta {
-        match self {
-            Unit::Minute => TimeDelta::minutes(1),
-            Unit::Hour => TimeDelta::hours(1),
-            Unit::Day => TimeDelta::days(1),
-            Unit::Week => TimeDelta::weeks(1),
-        }
-    }
-
-    fn period_start(self, moment: NaiveDateTime) -> NaiveDateTime {
-        match self {
-            Unit::Week => moment.date().week(Weekday::Mon).first_day().into(),
-            unit => moment.duration_trunc(unit.length()).unwrap_or(moment),
-        }
-    }
-}
-
 /// A plugin's `every` field, such as `1d` or `2w`. A plugin is due
 /// again once `count` periods have passed since the start of the
 /// period it last completed in.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Deserialize)]
+#[serde(try_from = "String")]
 pub struct Cadence {
     count: i32,
-    unit: Unit,
+    period: TimeDelta,
+}
+
+impl TryFrom<String> for Cadence {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text).ok_or_else(|| format!("bad every: {text}"))
+    }
 }
 
 impl Cadence {
@@ -56,13 +29,25 @@ impl Cadence {
         let (count, suffix) = text.split_at(suffix_start);
         Some(Cadence {
             count: count.parse().ok().filter(|&n| n > 0)?,
-            unit: Unit::parse(suffix)?,
+            period: match suffix {
+                "m" => TimeDelta::minutes(1),
+                "h" => TimeDelta::hours(1),
+                "d" => TimeDelta::days(1),
+                "w" => TimeDelta::weeks(1),
+                _ => return None,
+            },
         })
     }
 
     fn next_due(self, completed: NaiveDateTime) -> Option<NaiveDateTime> {
-        let start = self.unit.period_start(completed);
-        start.checked_add_signed(self.unit.length().checked_mul(self.count)?)
+        let start = if self.period == TimeDelta::weeks(1) {
+            completed.date().week(Weekday::Mon).first_day().into()
+        } else {
+            completed
+                .duration_trunc(self.period)
+                .unwrap_or(completed)
+        };
+        start.checked_add_signed(self.period.checked_mul(self.count)?)
     }
 }
 

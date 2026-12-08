@@ -6,7 +6,7 @@ const ERROR_WIDTH: usize = 60;
 /// What a plugin's `widget` function returns: a title and lines of
 /// text. Spans carrying a `value` are what the cursor rests on and
 /// what `activate` receives. Plugins do all layout themselves.
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize)]
 pub struct Widget {
     #[serde(default)]
     pub title: String,
@@ -14,14 +14,14 @@ pub struct Widget {
     pub lines: Vec<WidgetLine>,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum WidgetLine {
     Spans(Vec<WidgetSpan>),
     Single(WidgetSpan),
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum WidgetSpan {
     Plain(String),
@@ -33,6 +33,10 @@ pub enum WidgetSpan {
         style: Option<SpanStyle>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shade: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fg: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bg: Option<String>,
     },
 }
 
@@ -63,20 +67,6 @@ impl WidgetSpan {
     pub fn value(&self) -> Option<&str> {
         match self {
             WidgetSpan::Styled { value, .. } => value.as_deref(),
-            WidgetSpan::Plain(_) => None,
-        }
-    }
-
-    pub fn style(&self) -> Option<SpanStyle> {
-        match self {
-            WidgetSpan::Styled { style, .. } => *style,
-            WidgetSpan::Plain(_) => None,
-        }
-    }
-
-    pub fn shade(&self) -> Option<f64> {
-        match self {
-            WidgetSpan::Styled { shade, .. } => *shade,
             WidgetSpan::Plain(_) => None,
         }
     }

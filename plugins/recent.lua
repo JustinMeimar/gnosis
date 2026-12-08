@@ -1,6 +1,6 @@
 -- Lists the vault's most recently modified notes.
 
-local config = settings { count = 10, pattern = "%.md$" }
+local config = ...
 
 local UNITS = { { "w", 604800 }, { "d", 86400 }, { "h", 3600 }, { "m", 60 } }
 

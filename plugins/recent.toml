@@ -1,0 +1,7 @@
+[capabilities]
+files = ["list", "stat"]
+interactions = ["choose", "open"]
+
+[settings]
+count = 10
+pattern = "%.md$"

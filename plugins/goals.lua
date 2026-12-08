@@ -1,6 +1,6 @@
 -- Creates a goals note for the current year, month, week and day.
 
-local config = settings { dir = "Goals" }
+local config = ...
 
 local STAMPS = { year = "%Y", month = "%Y-%m", week = "%G-W%V", today = "%Y-%m-%d" }
 local PERIODS = { "today", "week", "month", "year" }
@@ -37,9 +37,6 @@ local function opener(period, help)
 end
 
 return {
-  every = "1d",
-  creates = config.dir,
-
   run = function(g)
     for _, period in ipairs({ "year", "month", "week" }) do
       create(g, period)

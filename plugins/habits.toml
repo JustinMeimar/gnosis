@@ -1,0 +1,8 @@
+[capabilities]
+files = ["read"]
+creates = "Habits"
+state = true
+interactions = ["ask", "open"]
+
+[settings]
+file = "Habits/habits.md"

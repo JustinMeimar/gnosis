@@ -4,7 +4,7 @@
 local DAY = 86400
 local DAYS = { "S", "M", "T", "W", "T", "F", "S" }
 
-local config = settings { file = "Habits/habits.md" }
+local config = ...
 
 local function minutes(text)
   local amount, unit = text:match("^(%d+%.?%d*)%s*([mh]?)$")
@@ -139,8 +139,6 @@ local function grid(g)
 end
 
 return {
-  creates = config.file:match("^(.*)/"),
-
   commands = {
     edit = { help = "edit the habit list", key = "e", run = edit },
     earlier = { help = "show the previous week", key = "[", run = function(g) shift(g, -1) end },
