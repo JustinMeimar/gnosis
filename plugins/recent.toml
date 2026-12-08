@@ -1,6 +1,7 @@
-[capabilities]
-files = ["list", "stat"]
-interactions = ["choose", "open"]
+permissions = ["read_vault"]
+
+[keys]
+o = "open"
 
 [settings]
 count = 10

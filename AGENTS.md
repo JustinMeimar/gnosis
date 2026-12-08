@@ -25,6 +25,23 @@ Rules:
 - Do not edit README.md
 - Do not introduce tests in source unless explicitly instructed
 - Do not spew verbose comments. Well described variable, method and type
-  names should provide sufficient context to understand the intention.
- 
+  names should provide sufficient context to understand the intention. 
 - No gaps between `use crate` imports. Compact please.
+
+Golden Rules:
+
+- Do not optimize or eagerly anticipate problems before they occur.
+  Always pursue the dumbest, simplet, lowest perplexity solution.
+  There is a good change it will work fine. If it doesn't work, then
+  we can consider more sophisticated means.
+
+- Do not create complexity to preserve backwards compatability unless
+  explicitly asked to. Subtractive solutions to problems are fine, and
+  often prefered, provided we can trivally upgrade the consumers of APIs
+  (which are usually plugins).
+
+Project Specific Rules:
+
+- We ought to keep a lean, functional core on the host/runtime side. It's
+  only jobs are to ensure the plugin lifecycle and manage metadata. 
+

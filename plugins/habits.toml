@@ -1,8 +1,9 @@
-[capabilities]
-files = ["read"]
-creates = "Habits"
-state = true
-interactions = ["ask", "open"]
+permissions = ["read_vault", "write_vault", "read_data", "write_data"]
+
+[keys]
+e = "edit"
+"[" = "earlier"
+"]" = "later"
 
 [settings]
 file = "Habits/habits.md"

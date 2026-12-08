@@ -13,8 +13,8 @@ local function minutes(text)
   end
 end
 
-local function habits(g)
-  local ok, body = pcall(g.files.read, config.file)
+local function habits(ctx)
+  local ok, body = pcall(ctx.read, config.file)
   local found = {}
   for line in (ok and body or ""):gmatch("[^\n]+") do
     local item = line:match("^%s*[-*]%s+(.-)%s*$")
@@ -32,8 +32,8 @@ local function habits(g)
   return found
 end
 
-local function find(g, name)
-  for _, habit in ipairs(habits(g)) do
+local function find(ctx, name)
+  for _, habit in ipairs(habits(ctx)) do
     if habit.name == name then
       return habit
     end
@@ -57,12 +57,12 @@ local function pad(text, width)
   return (" "):rep(width - utf8.len(text)) .. text
 end
 
-local function week(g)
+local function week(ctx)
   local now = os.date("*t")
   local sunday = os.time {
     year = now.year,
     month = now.month,
-    day = now.day - now.wday + 1 + 7 * (g.state.get("week") or 0),
+    day = now.day - now.wday + 1 + 7 * (ctx.load("week") or 0),
     hour = 12,
   }
   local dates = {}
@@ -72,42 +72,44 @@ local function week(g)
   return dates
 end
 
-local function shift(g, weeks)
-  g.state.set("week", math.min((g.state.get("week") or 0) + weeks, 0))
+local function shift(ctx, weeks)
+  ctx.save("week", math.min((ctx.load("week") or 0) + weeks, 0))
 end
 
-local function edit(g)
-  g.files.create(config.file, "# Habits\n\n- stretch\n- read 20m\n- water 8\n")
-  g.open(config.file)
+local function edit(ctx)
+  if not ctx.stat(config.file) then
+    ctx.write(config.file, "# Habits\n\n- stretch\n- read 20m\n- water 8\n")
+  end
+  ctx.open(config.file)
 end
 
-local function log(g, date, habit)
-  local entries = g.state.get("log") or {}
+local function log(ctx, date, habit)
+  local entries = ctx.load("log") or {}
   local day = entries[date] or {}
   if habit.kind == "check" then
     day[habit.name] = not day[habit.name] and 1 or nil
   else
     local unit = habit.kind == "duration" and " (5, 5m, 1h)" or ""
-    local reply = g.ask(("%s on %s, aiming for %s%s\nblank clears"):format(
+    local reply = ctx.ask(("%s on %s, aiming for %s%s\nblank clears"):format(
       habit.name, date, label(habit, habit.target), unit))
     day[habit.name] = habit.kind == "duration" and minutes(reply) or tonumber(reply)
   end
   entries[date] = next(day) and day or nil
-  g.state.set("log", entries)
+  ctx.save("log", entries)
 end
 
-local function grid(g)
-  local list = habits(g)
+local function grid(ctx)
+  local list = habits(ctx)
   if #list == 0 then
     return { title = "habits", lines = { "no habits yet", { text = "e to add some", style = "dim" } } }
   end
-  local entries = g.state.get("log") or {}
+  local entries = ctx.load("log") or {}
   local today = os.date("%Y-%m-%d")
   local width = 5
   for _, habit in ipairs(list) do
     width = math.max(width, utf8.len(habit.name))
   end
-  local dates = week(g)
+  local dates = week(ctx)
   local header = { (" "):rep(width) }
   for i, date in ipairs(dates) do
     header[#header + 1] = { text = ("  %s "):format(DAYS[i]), style = date == today and "attention" or nil }
@@ -140,16 +142,16 @@ end
 
 return {
   commands = {
-    edit = { help = "edit the habit list", key = "e", run = edit },
-    earlier = { help = "show the previous week", key = "[", run = function(g) shift(g, -1) end },
-    later = { help = "show the next week", key = "]", run = function(g) shift(g, 1) end },
+    edit = edit,
+    earlier = function(ctx) shift(ctx, -1) end,
+    later = function(ctx) shift(ctx, 1) end,
   },
 
-  activate = function(g, cell)
+  activate = function(ctx, cell)
     local date, name = (cell or ""):match("^(.-)|(.*)$")
-    local habit = name and find(g, name)
+    local habit = name and find(ctx, name)
     if habit and date <= os.date("%Y-%m-%d") then
-      log(g, date, habit)
+      log(ctx, date, habit)
     end
   end,
 

@@ -40,6 +40,7 @@ pub struct Environment {
     pub editor: Editor,
     home: Option<PathBuf>,
     xdg_config_home: Option<PathBuf>,
+    xdg_data_home: Option<PathBuf>,
     current_dir: PathBuf,
 }
 
@@ -50,6 +51,7 @@ impl Environment {
             editor: Editor(env::var("EDITOR").unwrap_or_else(|_| "vi".into())),
             home: env::var_os("HOME").map(PathBuf::from),
             xdg_config_home: env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+            xdg_data_home: env::var_os("XDG_DATA_HOME").map(PathBuf::from),
             current_dir: env::current_dir()?,
         })
     }
@@ -58,6 +60,15 @@ impl Environment {
         let base = match &self.xdg_config_home {
             Some(dir) => dir.clone(),
             None => self.home()?.join(".config"),
+        };
+        Ok(base.join("gnosis"))
+    }
+
+    /// Plugins' private data, one directory each.
+    pub fn data_dir(&self) -> Fallible<PathBuf> {
+        let base = match &self.xdg_data_home {
+            Some(dir) => dir.clone(),
+            None => self.home()?.join(".local/share"),
         };
         Ok(base.join("gnosis"))
     }

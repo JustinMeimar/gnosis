@@ -1,9 +1,4 @@
-every = "1d"
-
-[capabilities]
-files = ["read"]
-creates = "Goals"
-interactions = ["open"]
+permissions = ["read_vault", "write_vault"]
 
 [settings]
 dir = "Goals"

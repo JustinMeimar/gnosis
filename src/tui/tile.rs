@@ -24,7 +24,8 @@ pub struct DashboardTile<'a> {
 }
 
 impl DashboardTile<'_> {
-    /// The cells needed to show every line unwrapped.
+    /// The cells needed to show every line unwrapped, up to the
+    /// widget's height.
     pub fn size(&self) -> TileSize {
         let widest = self
             .widget
@@ -36,8 +37,28 @@ impl DashboardTile<'_> {
         let title = Line::from(self.widget.title.as_str()).width();
         TileSize {
             width: fit(widest.max(title).max(MIN_WIDTH)) + 2 * BORDER,
-            height: fit(self.widget.lines.len()) + 2 * BORDER,
+            height: fit(self.visible_rows()) + 2 * BORDER,
         }
+    }
+
+    fn visible_rows(&self) -> usize {
+        let rows = self.widget.lines.len();
+        self.widget.height.map_or(rows, |height| rows.min(height))
+    }
+
+    /// The rows hidden above: the cursor's row centered, clamped so
+    /// no rows go unused at either end.
+    pub fn scroll(&self, cursor: Option<usize>) -> u16 {
+        let visible = self.visible_rows();
+        let mut seen = 0;
+        let cursor_row = cursor.and_then(|cursor| {
+            self.widget.lines.iter().position(|line| {
+                seen += selectable_in(line);
+                seen > cursor
+            })
+        });
+        let wanted = cursor_row.unwrap_or(0).saturating_sub(visible / 2);
+        fit(wanted.min(self.widget.lines.len() - visible))
     }
 
     pub fn render(
@@ -73,10 +94,13 @@ impl DashboardTile<'_> {
                 }))
             })
             .collect();
-        Paragraph::new(lines).block(block).render(area, buf);
+        Paragraph::new(lines)
+            .block(block)
+            .scroll((self.scroll(focused_cursor), 0))
+            .render(area, buf);
     }
 
-    /// Where each selectable span sits on screen when the tile fills
+    /// Where each selectable span sits when the unscrolled tile fills
     /// `area`, in reading order.
     pub fn targets(&self, area: Rect) -> Vec<Rect> {
         let mut targets = Vec::new();
@@ -97,6 +121,10 @@ impl DashboardTile<'_> {
         }
         targets
     }
+}
+
+fn selectable_in(line: &WidgetLine) -> usize {
+    line.spans().iter().filter(|span| span.value().is_some()).count()
 }
 
 fn line_width(line: &WidgetLine) -> usize {

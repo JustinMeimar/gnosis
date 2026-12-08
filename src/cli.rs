@@ -1,9 +1,8 @@
 use crate::Fallible;
 use crate::environment::Editor;
-use crate::plugin::{CommandDeclaration, Entrypoint};
-use crate::session::{Conversation, Session};
+use crate::plugin::{Entrypoint, Prompter};
+use crate::session::Session;
 use clap::{Parser, Subcommand};
-use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::path::Path;
 
@@ -20,12 +19,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 pub enum CliCommand {
-    /// Complete due plugin runs that need no input
-    Tick,
-    /// List plugins and whether they are due, broken or disabled
+    /// List plugins and whether they are broken or disabled
     Plugins,
-    /// Run a plugin's scheduled `run` now
-    Run { plugin: String },
     /// Do what enter does on a plugin's widget, optionally on the
     /// list row with this value
     Activate {
@@ -66,7 +61,7 @@ impl CliCommand {
 
 pub struct Console(pub Editor);
 
-impl Conversation for Console {
+impl Prompter for Console {
     fn ask(&mut self, _: &str, question: &str) -> io::Result<Option<String>> {
         let mut stderr = io::stderr();
         write!(stderr, "{question}\n> ")?;
@@ -117,34 +112,22 @@ impl Console {
         session: &mut Session,
     ) -> Fallible<Vec<String>> {
         Ok(match command {
-            CliCommand::Tick => {
-                session.start_due(self)?;
-                for line in session.error_lines() {
-                    eprintln!("{line}");
-                }
-                Vec::new()
-            }
             CliCommand::Plugins => session.status_lines(),
-            CliCommand::Run { plugin } => {
-                session.launch(session.find(&plugin)?, Entrypoint::Run, self)?
-            }
             CliCommand::Activate { plugin, item } => {
                 let entrypoint = Entrypoint::Activate { item };
                 session.launch(session.find(&plugin)?, entrypoint, self)?
             }
             CliCommand::Widget { plugin } => {
                 let index = session.find(&plugin)?;
-                let widget = session.widget(index);
-                vec![serde_json::to_string_pretty(&widget)?]
+                vec![serde_json::to_string_pretty(&session.widget(index))?]
             }
             CliCommand::Settings { plugin } => {
-                let index = session.find(&plugin)?;
-                session.edit_settings(index, self)?;
-                session.error_lines()
+                session.edit_settings(session.find(&plugin)?, self)?;
+                Vec::new()
             }
             CliCommand::Enable { plugin } => {
                 session.set_enabled(&plugin, true)?;
-                session.error_lines()
+                Vec::new()
             }
             CliCommand::Disable { plugin } => {
                 session.set_enabled(&plugin, false)?;
@@ -170,10 +153,10 @@ impl Console {
         let index = session.find(&plugin)?;
         let commands = session.commands(index)?;
         let name = match words.next() {
-            None => return Ok(usage(&plugin, commands)),
-            Some(name) if !commands.contains_key(&name) => {
+            None => return Ok(usage(&plugin, &commands)),
+            Some(name) if !commands.contains(&name) => {
                 let mut lines = vec![format!("no command named {name}")];
-                lines.extend(usage(&plugin, commands));
+                lines.extend(usage(&plugin, &commands));
                 return Err(lines.join("\n").into());
             }
             Some(name) => name,
@@ -186,19 +169,11 @@ impl Console {
     }
 }
 
-fn usage(
-    plugin: &str,
-    commands: &BTreeMap<String, CommandDeclaration>,
-) -> Vec<String> {
+fn usage(plugin: &str, commands: &[String]) -> Vec<String> {
     if commands.is_empty() {
         return vec![format!("{plugin} has no commands")];
     }
-    let width = commands.keys().map(String::len).max().unwrap_or(0);
     let mut lines = vec![format!("usage: gnosis {plugin} <command>")];
-    lines.extend(commands.iter().map(|(name, declaration)| {
-        let key = declaration.key.map(|key| format!(" (key {key})"));
-        let help = &declaration.help;
-        format!("  {name:width$}  {help}{}", key.unwrap_or_default())
-    }));
+    lines.extend(commands.iter().map(|name| format!("  {name}")));
     lines
 }

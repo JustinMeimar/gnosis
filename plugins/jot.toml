@@ -1,0 +1,4 @@
+permissions = ["read_vault", "write_vault"]
+
+[settings]
+dir = "Jot"

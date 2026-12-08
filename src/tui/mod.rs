@@ -5,8 +5,8 @@ mod tile;
 pub use screen::Screen;
 
 use crate::Fallible;
-use crate::plugin::{Entrypoint, PluginState};
-use crate::session::{PluginEntry, Session};
+use crate::plugin::Entrypoint;
+use crate::session::Session;
 use screen::{BrowseAction, BrowseView};
 use tile::DashboardTile;
 
@@ -21,18 +21,35 @@ pub fn browse(
 ) -> Fallible<BrowseExit> {
     let mut focus = None;
     let mut cursor = 0;
-    session.start_due(screen)?;
-    session.refresh_widgets();
+    session.start(screen);
+    let mut widgets = session.widgets();
     loop {
-        let tiles = dashboard_tiles(session.entries());
-        if !tiles.iter().any(|tile| Some(tile.entry) == focus) {
-            focus = tiles.first().map(|tile| tile.entry);
-            cursor = 0;
+        let tiles: Vec<DashboardTile> = widgets
+            .iter()
+            .map(|(entry, widget)| DashboardTile {
+                entry: *entry,
+                widget,
+            })
+            .collect();
+        match tiles.iter().find(|tile| Some(tile.entry) == focus) {
+            Some(tile) => {
+                let last = tile.widget.values().count().saturating_sub(1);
+                cursor = cursor.min(last);
+            }
+            None => {
+                focus = tiles.first().map(|tile| tile.entry);
+                cursor = 0;
+            }
         }
         let keys = match focus {
-            Some(index) => session.entries()[index].key_bindings(),
+            Some(index) => session.key_bindings(index),
             None => Vec::new(),
         };
+        let focused_value = tiles
+            .iter()
+            .find(|tile| Some(tile.entry) == focus)
+            .and_then(|tile| tile.widget.values().nth(cursor))
+            .map(String::from);
         let view = BrowseView {
             tiles: &tiles,
             focus,
@@ -43,6 +60,10 @@ pub fn browse(
             (BrowseAction::Quit, _) => return Ok(BrowseExit::Quit),
             (BrowseAction::Config, _) => {
                 session.edit_config(screen)?;
+                return Ok(BrowseExit::Restart);
+            }
+            (BrowseAction::Settings, Some(index)) => {
+                session.edit_settings(index, screen)?;
                 return Ok(BrowseExit::Restart);
             }
             (
@@ -56,49 +77,22 @@ pub fn browse(
                 cursor = selected;
                 continue;
             }
-            (BrowseAction::Enter, Some(index)) => {
-                let entrypoint = if matches!(
-                    session.entries()[index].state(),
-                    PluginState::Waiting
-                ) {
-                    Entrypoint::Run
-                } else {
-                    Entrypoint::Activate {
-                        item: focused_value(&session.entries()[index], cursor),
-                    }
-                };
-                (index, entrypoint)
-            }
+            (BrowseAction::Enter, Some(index)) => (
+                index,
+                Entrypoint::Activate {
+                    item: focused_value,
+                },
+            ),
             (BrowseAction::Command(name), Some(index)) => (
                 index,
                 Entrypoint::Command {
                     name,
-                    args: focused_value(&session.entries()[index], cursor)
-                        .into_iter()
-                        .collect(),
+                    args: focused_value.into_iter().collect(),
                 },
             ),
             (_, None) => continue,
         };
         _ = session.launch(index, entrypoint, screen);
-        session.refresh_widgets();
+        widgets = session.widgets();
     }
-}
-
-fn dashboard_tiles(entries: &[PluginEntry]) -> Vec<DashboardTile<'_>> {
-    entries
-        .iter()
-        .enumerate()
-        .filter_map(|(entry, plugin)| {
-            Some(DashboardTile {
-                entry,
-                widget: plugin.panel()?,
-            })
-        })
-        .collect()
-}
-
-fn focused_value(entry: &PluginEntry, cursor: usize) -> Option<String> {
-    let widget = entry.panel()?;
-    widget.values().nth(cursor).map(String::from)
 }

@@ -1,0 +1,10 @@
+permissions = ["read_vault", "write_vault", "read_data", "write_data"]
+
+[keys]
+n = "new"
+"-" = "up"
+o = "dir"
+
+[settings]
+width = 24
+height = 20

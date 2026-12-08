@@ -9,13 +9,17 @@ local function path(period)
   return ("%s/%s.md"):format(config.dir, os.date(STAMPS[period]))
 end
 
-local function create(g, period)
+local function create(ctx, period)
+  if ctx.stat(path(period)) then
+    return false
+  end
   local heading = period == "today" and os.date("%A, %B %d") or os.date(STAMPS[period])
-  return g.files.create(path(period), ("# %s\n\n- [ ] \n"):format(heading))
+  ctx.write(path(period), ("# %s\n\n- [ ] \n"):format(heading))
+  return true
 end
 
-local function progress(g, period)
-  local ok, body = pcall(g.files.read, path(period))
+local function progress(ctx, period)
+  local ok, body = pcall(ctx.read, path(period))
   local open, done = 0, 0
   for mark in (ok and body or ""):gmatch("%- %[([ xX])%][ \t]*%S") do
     if mark == " " then open = open + 1 else done = done + 1 end
@@ -26,48 +30,45 @@ local function progress(g, period)
   return open == 0 and "✓" or "○"
 end
 
-local function opener(period, help)
-  return {
-    help = help,
-    run = function(g)
-      create(g, period)
-      g.open(path(period))
-    end,
-  }
+local function opener(period)
+  return function(ctx)
+    create(ctx, period)
+    ctx.open(path(period))
+  end
 end
 
 return {
-  run = function(g)
+  start = function(ctx)
     for _, period in ipairs({ "year", "month", "week" }) do
-      create(g, period)
+      create(ctx, period)
     end
-    if create(g, "today") then
-      g.open(path("today"))
+    if create(ctx, "today") then
+      ctx.open(path("today"))
     end
   end,
 
   commands = {
-    today = opener("today", "open today's goals"),
-    week = opener("week", "open this week's goals"),
-    month = opener("month", "open this month's goals"),
-    year = opener("year", "open this year's goals"),
+    today = opener("today"),
+    week = opener("week"),
+    month = opener("month"),
+    year = opener("year"),
   },
 
-  activate = function(g, period)
+  activate = function(ctx, period)
     if period then
-      create(g, period)
-      g.open(path(period))
+      create(ctx, period)
+      ctx.open(path(period))
     end
   end,
 
-  widget = function(g)
+  widget = function(ctx)
     local lines = { {}, {} }
     for i, period in ipairs(PERIODS) do
       local line = lines[(i + 1) // 2]
       if #line > 0 then
         line[#line + 1] = "  "
       end
-      line[#line + 1] = { text = ("%s %-5s"):format(progress(g, period), period), value = period }
+      line[#line + 1] = { text = ("%s %-5s"):format(progress(ctx, period), period), value = period }
     end
     return { title = "goals", lines = lines }
   end,

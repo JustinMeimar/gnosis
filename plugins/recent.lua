@@ -4,11 +4,11 @@ local config = ...
 
 local UNITS = { { "w", 604800 }, { "d", 86400 }, { "h", 3600 }, { "m", 60 } }
 
-local function recent(g, count)
+local function recent(ctx, count)
   local found = {}
-  for _, path in ipairs(g.files.list()) do
+  for _, path in ipairs(ctx.list()) do
     if path:match(config.pattern) then
-      found[#found + 1] = { path = path, modified = g.files.stat(path).modified }
+      found[#found + 1] = { path = path, modified = ctx.stat(path).modified }
     end
   end
   table.sort(found, function(a, b) return a.modified > b.modified end)
@@ -48,37 +48,34 @@ local function paths(files)
   return list
 end
 
-local function pick(g)
-  local files = recent(g)
+local function pick(ctx)
+  local files = recent(ctx)
   if #files == 0 then
     return "no notes yet"
   end
-  g.open(g.choose("open a recent note", paths(files)))
+  ctx.open(ctx.choose("open a recent note", paths(files)))
 end
 
 return {
-  activate = function(g, path)
+  activate = function(ctx, path)
     if path then
-      g.open(path)
+      ctx.open(path)
     else
-      return pick(g)
+      return pick(ctx)
     end
   end,
 
   commands = {
-    list = {
-      help = "print recently modified notes, newest first [count]",
-      run = function(g, count)
-        return paths(recent(g, tonumber(count)))
-      end,
-    },
-    open = { help = "choose a recent note and open it", key = "o", run = pick },
+    list = function(ctx, count)
+      return paths(recent(ctx, tonumber(count)))
+    end,
+    open = pick,
   },
 
-  widget = function(g)
+  widget = function(ctx)
     local now = os.time()
     local lines = {}
-    for i, file in ipairs(recent(g)) do
+    for i, file in ipairs(recent(ctx)) do
       lines[i] = {
         text = ("%4s  %s"):format(age(now - file.modified), abbreviate(file.path)),
         value = file.path,

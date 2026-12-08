@@ -6,10 +6,9 @@ pub enum PluginPermission {
     WriteLocalFile,
     WriteGlobalFile, 
     
-    /// 
+    /// Compute Perms
+    RunLanguageModel
 }
-
-
 
 /// A plugin have a TOML manifest which declares the name,
 /// permissions, keybinds and source path.
@@ -23,7 +22,7 @@ struct PluginConfig {
 
 
 pub enum PluginState {
-    Running,
+    Running(PluginMessage),
     Enabled,
     Disabled
 }
@@ -35,13 +34,14 @@ struct Plugin {
 
 /// The host runtime. 
 struct Runtime {
-    plugins: Vec<Plugin,
+    plugins: Vec<Plugin>,
 }
 
 impl Runtime {
-
-    pub fn event_loop() -> Result<_, Error> {
     
+    pub fn plugin_event_loop() -> Result<_, Error> { 
+        // loop over all plugins, filter for running
+        // ones,  
     }
 }
 

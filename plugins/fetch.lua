@@ -57,13 +57,13 @@ local function pixels(upper, lower)
 end
 
 
-local function stats(g)
+local function stats(ctx)
   local notes, words, links, tags, other = 0, 0, 0, 0, 0
   local folders = {}
-  for _, path in ipairs(g.files.list()) do
+  for _, path in ipairs(ctx.list()) do
     folders[path:match("^(.*)/") or "."] = true
     if path:match("%.md$") then
-      local body = g.files.read(path)
+      local body = ctx.read(path)
       notes = notes + 1
       words = words + select(2, body:gsub("%S+", ""))
       links = links + select(2, body:gsub("%[%[", ""))
@@ -76,25 +76,19 @@ local function stats(g)
   for _ in pairs(folders) do
     count = count + 1
   end
-  local enabled, total = 0, 0
-  for _, plugin in ipairs(g.plugins.list()) do
-    total = total + 1
-    enabled = enabled + (plugin.state ~= "disabled" and 1 or 0)
-  end
   return {
     { "notes", notes },
     { "words", words },
     { "links", links },
     { "tags", tags },
     { "files", ("%d in %d folders"):format(notes + other, count) },
-    { "plugins", ("%d of %d on"):format(enabled, total) },
     { "date", os.date("%a %d %b, day %j") },
   }
 end
 
 return {
-  widget = function(g)
-    local lines, facts = {}, stats(g)
+  widget = function(ctx)
+    local lines, facts = {}, stats(ctx)
     local rows = (#PIXELS + 1) // 2
     local offset = (rows - #facts) // 2
     for i = 1, rows do

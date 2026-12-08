@@ -1,6 +1,5 @@
 use crate::environment::Editor;
-use crate::plugin::RESERVED_KEYS;
-use crate::session::Conversation;
+use crate::plugin::{Prompter, RESERVED_KEYS};
 use crate::tui::dashboard::{self, Direction};
 use crate::tui::tile::DashboardTile;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
@@ -23,6 +22,7 @@ pub enum BrowseAction {
     Focus { entry: usize, cursor: usize },
     Enter,
     Command(String),
+    Settings,
     Config,
     Quit,
 }
@@ -41,7 +41,7 @@ pub struct Screen {
     editor: Editor,
 }
 
-impl Conversation for Screen {
+impl Prompter for Screen {
     fn ask(
         &mut self,
         title: &str,
@@ -174,6 +174,7 @@ impl BrowseView<'_> {
         match code {
             KeyCode::Enter => Some(BrowseAction::Enter),
             KeyCode::Char('c') => Some(BrowseAction::Config),
+            KeyCode::Char('s') => Some(BrowseAction::Settings),
             KeyCode::Char('q') | KeyCode::Esc => Some(BrowseAction::Quit),
             KeyCode::Char(pressed) if !RESERVED_KEYS.contains(pressed) => {
                 let (_, command) =
@@ -207,10 +208,17 @@ impl BrowseView<'_> {
         {
             return Some((self.tiles[from].entry, next));
         }
-        let origin = targets.get(self.cursor).unwrap_or(&placed[from]);
+        let scroll = self.tiles[from].scroll(Some(self.cursor));
+        let origin = match targets.get(self.cursor) {
+            Some(target) => Rect {
+                y: target.y.saturating_sub(scroll),
+                ..*target
+            },
+            None => placed[from],
+        };
         let to = dashboard::neighbor(placed, from, toward)?;
         let arrivals = self.tiles[to].targets(placed[to]);
-        let cursor = dashboard::landing(&arrivals, *origin, toward);
+        let cursor = dashboard::landing(&arrivals, origin, toward);
         Some((self.tiles[to].entry, cursor.unwrap_or(0)))
     }
 
@@ -231,7 +239,7 @@ impl BrowseView<'_> {
             .iter()
             .map(|(key, command)| format!(" · {key} {command}"));
         Paragraph::new(format!(
-            "gnosis · hjkl move · enter select{} · c config · q quit",
+            "gnosis · hjkl move · enter select{} · s settings · c config · q quit",
             bound.collect::<String>()
         ))
         .render(footer, buf);

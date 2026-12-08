@@ -1,0 +1,11 @@
+permissions = ["read_vault", "write_vault", "read_data", "write_data"]
+
+[keys]
+r = "quiz"
+n = "new"
+o = "open"
+
+[settings]
+dir = "ActiveRecall"
+intervals = [1, 2, 4, 8, 16, 32]
+per_session = 10

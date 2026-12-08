@@ -5,13 +5,16 @@ const ERROR_WIDTH: usize = 60;
 
 /// What a plugin's `widget` function returns: a title and lines of
 /// text. Spans carrying a `value` are what the cursor rests on and
-/// what `activate` receives. Plugins do all layout themselves.
+/// what `activate` receives. Plugins do all layout themselves; a
+/// `height` caps the rows shown, scrolling to keep the cursor in view.
 #[derive(Serialize, Deserialize)]
 pub struct Widget {
     #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub lines: Vec<WidgetLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,6 +93,7 @@ impl Widget {
                 .flat_map(|line| wrap(line, ERROR_WIDTH))
                 .map(|line| WidgetLine::Single(WidgetSpan::Plain(line)))
                 .collect(),
+            height: None,
         }
     }
 }
