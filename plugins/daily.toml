@@ -1,0 +1,14 @@
+permissions = ["read_vault", "write_vault"]
+
+[keys]
+t = "today"
+
+[settings]
+dir = "Daily"
+goal = 300
+width = 20
+template = """
+Time Start: {{time}}
+#### Free Writing ({{goal}} words)
+
+"""
