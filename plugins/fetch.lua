@@ -1,61 +1,7 @@
--- A fastfetch for the vault: half-block pixel art beside vault statistics.
+-- A fastfetch for the vault: a gopher beside vault statistics.
 
-local PALETTE = {
-  a = "#181818",
-  b = "#f8f8f8",
-  c = "#a8d8b8",
-  d = "#282828",
-  e = "#482808",
-  f = "#d8d8d8",
-  g = "#5868a8",
-  h = "#381808",
-  i = "#98b898",
-  j = "#080808",
-  k = "#c8b8a8",
-  l = "#585858",
-}
-local PIXELS = {
-  "      eeeeeee       ",
-  "     eeeeeeeee      ",
-  " ccaeeeeeeeeeee aca ",
-  " iiiihheeeeeehccaaa ",
-  "  abbbhheeehhcfbbb  ",
-  " fbbbbbachhcabbbbbb ",
-  "abbbbbbbccccfbbbbaba",
-  "fbabbbbbccccfbbbbbbb",
-  "faabbbbbccccfbbbbbbb",
-  "abbbbbbbclacfbbbbbbb",
-  " fbbbbbcikkkifbbbbb ",
-  " cffbbccaaaacifbbba ",
-  " ccccccccaacccccccc ",
-  " cccccccccccccccccc ",
-  " ccccaaaaaddddccccc ",
-  "aaaaaaaaaaddddddddc ",
-  "aaaaaaaaaaddddddddd ",
-  "aaaaaaaggjgggdddddd ",
-  "aaaaaaagjjjjgdddddd ",
-  "aaaaaaaggggggdddddd ",
-  "aaaaaaaaaaddddddddd ",
-  "aaaaaaaaaaddddddddd ",
-}
-
-local function cell(top, bottom)
-  if top and bottom then
-    return { text = "▀", fg = top, bg = bottom }
-  elseif top or bottom then
-    return { text = top and "▀" or "▄", fg = top or bottom }
-  end
-  return " "
-end
-
-local function pixels(upper, lower)
-  local spans = {}
-  for x = 1, #upper do
-    spans[x] = cell(PALETTE[upper:sub(x, x)], PALETTE[lower:sub(x, x)])
-  end
-  return spans
-end
-
+local GOPHER = { text = "ʕ◔ϖ◔ʔ", fg = "#a8d8b8" }
+local BLANK = (" "):rep(utf8.len(GOPHER.text))
 
 local function stats(ctx)
   local notes, words, links, tags, other = 0, 0, 0, 0, 0
@@ -89,17 +35,14 @@ end
 return {
   widget = function(ctx)
     local lines, facts = {}, stats(ctx)
-    local rows = (#PIXELS + 1) // 2
-    local offset = (rows - #facts) // 2
-    for i = 1, rows do
-      local line = pixels(PIXELS[2 * i - 1], PIXELS[2 * i] or "")
-      local stat = facts[i - offset]
-      if stat then
-        line[#line + 1] = "  "
-        line[#line + 1] = { text = ("%-8s"):format(stat[1]), style = "dim" }
-        line[#line + 1] = tostring(stat[2])
-      end
-      lines[i] = line
+    local middle = (#facts + 1) // 2
+    for i, stat in ipairs(facts) do
+      lines[i] = {
+        i == middle and GOPHER or BLANK,
+        "  ",
+        { text = ("%-8s"):format(stat[1]), style = "dim" },
+        tostring(stat[2]),
+      }
     end
     return { title = "fetch", lines = lines }
   end,

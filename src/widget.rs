@@ -5,7 +5,7 @@ const ERROR_WIDTH: usize = 60;
 
 /// What a plugin's `widget` function returns: a title and lines of
 /// text. Spans carrying a `value` are what the cursor rests on and
-/// what `activate` receives. Plugins do all layout themselves; a
+/// what `activate` receives; a `link` URL makes a span clickable. Plugins do all layout themselves; a
 /// `height` caps the rows shown, scrolling to keep the cursor in view.
 #[derive(Serialize, Deserialize)]
 pub struct Widget {
@@ -32,6 +32,8 @@ pub enum WidgetSpan {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<SpanStyle>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,6 +72,13 @@ impl WidgetSpan {
     pub fn value(&self) -> Option<&str> {
         match self {
             WidgetSpan::Styled { value, .. } => value.as_deref(),
+            WidgetSpan::Plain(_) => None,
+        }
+    }
+
+    pub fn link(&self) -> Option<&str> {
+        match self {
+            WidgetSpan::Styled { link, .. } => link.as_deref(),
             WidgetSpan::Plain(_) => None,
         }
     }

@@ -1,5 +1,5 @@
 use crate::Fallible;
-use crate::environment::Editor;
+use crate::environment::{self, Editor};
 use crate::plugin::{Entrypoint, Prompter};
 use crate::session::Session;
 use clap::{Parser, Subcommand};
@@ -100,8 +100,16 @@ impl Prompter for Console {
         }
     }
 
-    fn edit(&mut self, path: &Path) -> io::Result<()> {
-        self.0.open(path)
+    fn attach(
+        &mut self,
+        dir: &Path,
+        argv: &[String],
+    ) -> io::Result<Option<i32>> {
+        environment::attach(dir, argv)
+    }
+
+    fn editor(&self) -> &Editor {
+        &self.0
     }
 }
 

@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub const LUA_TO_JSON: DeserializeOptions =
     DeserializeOptions::new().encode_empty_tables_as_array(true);
@@ -46,6 +47,30 @@ impl PluginFiles {
             None => vault::remove(&file),
         }
     }
+}
+
+/// What `ctx.run` reports: the exit code, absent when killed by a
+/// signal, and the captured output.
+#[derive(serde::Serialize)]
+struct RunOutput {
+    status: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn run(dir: &Path, argv: &[String]) -> mlua::Result<RunOutput> {
+    let (program, args) = argv
+        .split_first()
+        .ok_or_else(|| mlua::Error::runtime("run needs a program"))?;
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .output()?;
+    Ok(RunOutput {
+        status: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
 }
 
 /// The user dismissed a prompt; the plugin call that asked unwinds.
@@ -138,6 +163,22 @@ impl<'env> Ctx<'env, '_> {
                         Ok(self.files.save(&key, value)?)
                     },
                 )?,
+            ),
+            (
+                "run",
+                Some(Run),
+                scope.create_function(|lua, argv: Vec<String>| {
+                    lua.to_value_with(&run(vault, &argv)?, JSON_TO_LUA)
+                })?,
+            ),
+            (
+                "attach",
+                Some(Run),
+                scope.create_function(|_, argv: Vec<String>| {
+                    self.prompt(|prompter| {
+                        prompter.attach(vault, &argv).map(Some)
+                    })
+                })?,
             ),
             (
                 "ask",

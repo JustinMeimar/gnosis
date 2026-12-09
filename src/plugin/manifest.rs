@@ -22,6 +22,7 @@ pub enum Permission {
     WriteVault,
     ReadData,
     WriteData,
+    Run,
 }
 
 impl fmt::Display for Permission {
@@ -31,6 +32,7 @@ impl fmt::Display for Permission {
             Permission::WriteVault => "write_vault",
             Permission::ReadData => "read_data",
             Permission::WriteData => "write_data",
+            Permission::Run => "run",
         })
     }
 }

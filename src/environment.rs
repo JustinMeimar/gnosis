@@ -1,4 +1,5 @@
 use crate::Fallible;
+use crate::tui::Theme;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::env;
@@ -11,6 +12,8 @@ pub struct Config {
     vault: Option<PathBuf>,
     #[serde(default)]
     pub disabled: BTreeSet<String>,
+    #[serde(default)]
+    pub theme: Theme,
 }
 
 impl Config {
@@ -104,13 +107,26 @@ impl Environment {
 pub struct Editor(String);
 
 impl Editor {
-    pub fn open(&self, path: &Path) -> io::Result<()> {
-        let mut words = self.0.split_whitespace();
-        let program = words.next().unwrap_or("vi");
-        Command::new(program)
-            .args(words)
-            .arg(path)
-            .status()
-            .map(drop)
+    pub fn command(&self, path: &Path) -> Vec<String> {
+        let mut argv: Vec<String> =
+            self.0.split_whitespace().map(String::from).collect();
+        if argv.is_empty() {
+            argv.push("vi".into());
+        }
+        argv.push(path.to_string_lossy().into_owned());
+        argv
     }
+}
+
+/// Runs `argv` in `dir` on this process's terminal, returning its
+/// exit code, absent when killed by a signal.
+pub fn attach(dir: &Path, argv: &[String]) -> io::Result<Option<i32>> {
+    let (program, args) = argv.split_first().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "attach needs a program")
+    })?;
+    Ok(Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .status()?
+        .code())
 }

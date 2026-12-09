@@ -1,0 +1,8 @@
+permissions = ["read_vault", "run"]
+
+[keys]
+u = "sync"
+
+[settings]
+key = "/home/justin/.secrets/obsidian"
+repo = "https://github.com/JustinMeimar/obsidian"

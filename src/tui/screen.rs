@@ -1,7 +1,10 @@
-use crate::environment::Editor;
+use crate::environment::{self, Editor};
 use crate::plugin::{Prompter, RESERVED_KEYS};
+use crate::tui::Theme;
 use crate::tui::dashboard::{self, Direction};
 use crate::tui::tile::DashboardTile;
+use ratatui::backend::Backend;
+use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::crossterm::{execute, terminal};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -17,6 +20,7 @@ use std::time::{Duration, Instant};
 
 const FRAME: Duration = Duration::from_millis(80);
 const PULSE_MILLIS: u128 = 1600;
+const GLOW_FLOOR: f64 = 0.4;
 
 pub enum BrowseAction {
     Focus { entry: usize, cursor: usize },
@@ -34,6 +38,7 @@ pub struct BrowseView<'a> {
     pub focus: Option<usize>,
     pub cursor: usize,
     pub keys: &'a [(char, String)],
+    pub theme: Theme,
 }
 
 pub struct Screen {
@@ -116,13 +121,21 @@ impl Prompter for Screen {
         }
     }
 
-    fn edit(&mut self, path: &Path) -> io::Result<()> {
+    fn attach(
+        &mut self,
+        dir: &Path,
+        argv: &[String],
+    ) -> io::Result<Option<i32>> {
         ratatui::restore();
-        let opened = self.editor.open(path);
+        let status = environment::attach(dir, argv);
         terminal::enable_raw_mode()?;
         execute!(io::stdout(), terminal::EnterAlternateScreen)?;
         self.terminal.clear()?;
-        opened
+        status
+    }
+
+    fn editor(&self) -> &Editor {
+        &self.editor
     }
 }
 
@@ -134,10 +147,17 @@ impl Screen {
     pub fn browse(&mut self, view: &BrowseView) -> io::Result<BrowseAction> {
         let started = Instant::now();
         loop {
-            let glow = glow(started.elapsed());
+            let glow = glow(started.elapsed(), view.theme.accent);
             let mut placed = Vec::new();
-            self.terminal
+            execute!(io::stdout(), terminal::BeginSynchronizedUpdate)?;
+            let frame = self
+                .terminal
                 .draw(|frame| placed = view.render(frame, glow))?;
+            let linked = linked_cells(frame.buffer, &view.links(&placed));
+            let backend = self.terminal.backend_mut();
+            backend.draw(linked.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
+            Backend::flush(backend)?;
+            execute!(io::stdout(), terminal::EndSynchronizedUpdate)?;
             if !event::poll(FRAME)? {
                 continue;
             }
@@ -161,12 +181,42 @@ impl Screen {
     }
 }
 
-fn glow(elapsed: Duration) -> Color {
+/// The cells under each link, redrawn wrapped in OSC 8 so the
+/// terminal makes them clickable. Ratatui's diff would miscount the
+/// escape's width, so they are drawn after it.
+fn linked_cells(
+    buffer: &Buffer,
+    links: &[(Rect, &str)],
+) -> Vec<(u16, u16, Cell)> {
+    let mut linked = Vec::new();
+    for (rect, url) in links {
+        let mut cells: Vec<_> = rect
+            .positions()
+            .filter_map(|at| Some((at.x, at.y, buffer.cell(at)?.clone())))
+            .collect();
+        if let Some((_, _, first)) = cells.first_mut() {
+            first.set_symbol(&format!("\x1b]8;;{url}\x07{}", first.symbol()));
+        }
+        if let Some((_, _, last)) = cells.last_mut() {
+            last.set_symbol(&format!("{}\x1b]8;;\x07", last.symbol()));
+        }
+        linked.extend(cells);
+    }
+    linked
+}
+
+/// The accent pulsing between full and dimmed brightness; colors
+/// without RGB components hold steady.
+fn glow(elapsed: Duration, accent: Color) -> Color {
+    let Color::Rgb(red, green, blue) = accent else {
+        return accent;
+    };
     let phase =
         (elapsed.as_millis() % PULSE_MILLIS) as f64 / PULSE_MILLIS as f64;
-    let level = 0.5 - 0.5 * (phase * TAU).cos();
-    let mix = |dim: f64, bright: f64| (dim + (bright - dim) * level) as u8;
-    Color::Rgb(mix(110.0, 255.0), mix(80.0, 215.0), mix(20.0, 60.0))
+    let level =
+        GLOW_FLOOR + (1.0 - GLOW_FLOOR) * (0.5 - 0.5 * (phase * TAU).cos());
+    let mix = |channel: u8| (channel as f64 * level) as u8;
+    Color::Rgb(mix(red), mix(green), mix(blue))
 }
 
 impl BrowseView<'_> {
@@ -222,6 +272,17 @@ impl BrowseView<'_> {
         Some((self.tiles[to].entry, cursor.unwrap_or(0)))
     }
 
+    fn links(&self, placed: &[Rect]) -> Vec<(Rect, &str)> {
+        self.tiles
+            .iter()
+            .zip(placed)
+            .flat_map(|(tile, rect)| {
+                let focused = Some(tile.entry) == self.focus;
+                tile.links(*rect, focused.then_some(self.cursor))
+            })
+            .collect()
+    }
+
     fn render(&self, frame: &mut Frame, glow: Color) -> Vec<Rect> {
         let [body, footer] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1)])
@@ -232,7 +293,13 @@ impl BrowseView<'_> {
         let placed = dashboard::arrange(&sizes, body);
         for (tile, rect) in self.tiles.iter().zip(&placed) {
             let focused = Some(tile.entry) == self.focus;
-            tile.render(*rect, buf, focused.then_some(self.cursor), glow);
+            tile.render(
+                *rect,
+                buf,
+                focused.then_some(self.cursor),
+                self.theme.accent,
+                glow,
+            );
         }
         let bound = self
             .keys

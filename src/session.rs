@@ -1,6 +1,7 @@
 use crate::Fallible;
 use crate::environment::{Config, Environment};
 use crate::plugin::{Cancelled, Entrypoint, Plugin, PluginSource, Prompter};
+use crate::tui::Theme;
 use crate::vault;
 use crate::widget::Widget;
 use std::path::PathBuf;
@@ -8,6 +9,7 @@ use std::path::PathBuf;
 /// Every discovered plugin as one load of the config found it. Both
 /// the CLI and the TUI drive plugins only through here.
 pub struct Session {
+    pub theme: Theme,
     config_file: PathBuf,
     entries: Vec<PluginEntry>,
 }
@@ -89,6 +91,7 @@ impl Session {
             })
             .collect();
         Ok(Session {
+            theme: config.theme,
             config_file,
             entries,
         })

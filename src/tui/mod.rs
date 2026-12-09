@@ -7,8 +7,26 @@ pub use screen::Screen;
 use crate::Fallible;
 use crate::plugin::Entrypoint;
 use crate::session::Session;
+use ratatui::style::Color;
 use screen::{BrowseAction, BrowseView};
+use serde::{Deserialize, Serialize};
 use tile::DashboardTile;
+
+/// The config's `[theme]`: `accent` colors the focused tile and
+/// pulses behind attention spans.
+#[derive(Deserialize, Serialize, Clone, Copy)]
+#[serde(default)]
+pub struct Theme {
+    pub accent: Color,
+}
+
+impl Default for Theme {
+    fn default() -> Theme {
+        Theme {
+            accent: Color::Rgb(255, 215, 60),
+        }
+    }
+}
 
 pub enum BrowseExit {
     Quit,
@@ -55,6 +73,7 @@ pub fn browse(
             focus,
             cursor,
             keys: &keys,
+            theme: session.theme,
         };
         let (index, entrypoint) = match (screen.browse(&view)?, focus) {
             (BrowseAction::Quit, _) => return Ok(BrowseExit::Quit),

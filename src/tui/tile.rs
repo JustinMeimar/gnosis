@@ -7,7 +7,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Widget as _};
 
 const BORDER: u16 = 1;
-const FOCUS: Color = Color::Rgb(255, 215, 60);
 const MIN_WIDTH: usize = 16;
 const SHADES: [Color; 5] = [
     Color::DarkGray,
@@ -43,7 +42,9 @@ impl DashboardTile<'_> {
 
     fn visible_rows(&self) -> usize {
         let rows = self.widget.lines.len();
-        self.widget.height.map_or(rows, |height| rows.min(height))
+        self.widget
+            .height
+            .map_or(rows, |height| rows.min(height))
     }
 
     /// The rows hidden above: the cursor's row centered, clamped so
@@ -66,10 +67,11 @@ impl DashboardTile<'_> {
         area: Rect,
         buf: &mut Buffer,
         focused_cursor: Option<usize>,
+        accent: Color,
         glow: Color,
     ) {
         let border = if focused_cursor.is_some() {
-            Style::new().fg(FOCUS)
+            Style::new().fg(accent)
         } else {
             Style::new()
         };
@@ -103,28 +105,61 @@ impl DashboardTile<'_> {
     /// Where each selectable span sits when the unscrolled tile fills
     /// `area`, in reading order.
     pub fn targets(&self, area: Rect) -> Vec<Rect> {
-        let mut targets = Vec::new();
+        self.placed_spans(area)
+            .into_iter()
+            .filter(|(span, _)| span.value().is_some())
+            .map(|(_, rect)| rect)
+            .collect()
+    }
+
+    /// Each linked span's visible cells once scrolled, with its URL.
+    pub fn links(
+        &self,
+        area: Rect,
+        focused_cursor: Option<usize>,
+    ) -> Vec<(Rect, &str)> {
+        let scroll = self.scroll(focused_cursor);
+        let inner = Block::bordered().inner(area);
+        self.placed_spans(area)
+            .into_iter()
+            .filter_map(|(span, rect)| {
+                let shown = Rect {
+                    y: rect.y.checked_sub(scroll)?,
+                    ..rect
+                }
+                .intersection(inner);
+                (!shown.is_empty()).then_some((shown, span.link()?))
+            })
+            .collect()
+    }
+
+    fn placed_spans(&self, area: Rect) -> Vec<(&WidgetSpan, Rect)> {
+        let mut placed = Vec::new();
         for (row, line) in self.widget.lines.iter().enumerate() {
             let mut column = 0;
             for span in line.spans() {
                 let width = fit(Span::raw(span.text()).width());
-                if span.value().is_some() {
-                    targets.push(Rect::new(
+                placed.push((
+                    span,
+                    Rect::new(
                         area.x + BORDER + column,
                         area.y + BORDER + fit(row),
                         width,
                         1,
-                    ));
-                }
+                    ),
+                ));
                 column += width;
             }
         }
-        targets
+        placed
     }
 }
 
 fn selectable_in(line: &WidgetLine) -> usize {
-    line.spans().iter().filter(|span| span.value().is_some()).count()
+    line.spans()
+        .iter()
+        .filter(|span| span.value().is_some())
+        .count()
 }
 
 fn line_width(line: &WidgetLine) -> usize {

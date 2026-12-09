@@ -77,10 +77,9 @@ return {
     local lines
     if not count then
       lines = { { text = "no note yet · enter to start", value = "today", style = "dim" } }
-    elseif count >= config.goal then
-      lines = { { text = ("%s %d ✓"):format(bar(count), count), value = "today" } }
     else
-      lines = { { text = ("%s %d/%d"):format(bar(count), count, config.goal), value = "today" } }
+      local progress = count >= config.goal and ("%d ✓"):format(count) or ("%d/%d"):format(count, config.goal)
+      lines = { { bar(count) .. " ", { text = progress, value = "today" } } }
     end
     lines[2] = week(ctx)
     return { title = os.date("daily · %a %b %d"), lines = lines }
