@@ -9,8 +9,16 @@ use std::fmt;
 #[serde(default, deny_unknown_fields)]
 pub struct Manifest {
     pub permissions: BTreeSet<Permission>,
-    pub keys: BTreeMap<char, String>,
+    pub keys: BTreeMap<char, KeyBinding>,
     pub settings: JsonTable,
+}
+
+/// What a plugin key runs, and how the help modal describes it.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyBinding {
+    pub command: String,
+    pub desc: String,
 }
 
 /// The vault holds notes the user reads; data is the plugin's own
@@ -39,12 +47,15 @@ impl fmt::Display for Permission {
 
 impl Manifest {
     pub fn check_keys(&self, commands: &[String]) -> Result<(), String> {
-        for (key, command) in &self.keys {
+        for (key, binding) in &self.keys {
             if RESERVED_KEYS.contains(*key) {
                 return Err(format!("key {key} is reserved: {RESERVED_KEYS}"));
             }
-            if !commands.contains(command) {
-                return Err(format!("key {key}: no command named {command}"));
+            if !commands.contains(&binding.command) {
+                return Err(format!(
+                    "key {key}: no command named {}",
+                    binding.command
+                ));
             }
         }
         Ok(())

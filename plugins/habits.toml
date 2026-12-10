@@ -1,9 +1,9 @@
 permissions = ["read_vault", "write_vault", "read_data", "write_data"]
 
 [keys]
-e = "edit"
-"[" = "earlier"
-"]" = "later"
+e = { command = "edit", desc = "edit the habits note" }
+"[" = { command = "earlier", desc = "show the previous week" }
+"]" = { command = "later", desc = "show the next week" }
 
 [settings]
 file = "Habits/habits.md"

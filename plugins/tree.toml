@@ -1,9 +1,9 @@
 permissions = ["read_vault", "write_vault", "read_data", "write_data"]
 
 [keys]
-n = "new"
-"-" = "up"
-o = "dir"
+n = { command = "new", desc = "make a new file in this folder" }
+"-" = { command = "up", desc = "go up a folder" }
+o = { command = "dir", desc = "open this folder in $EDITOR" }
 
 [settings]
 width = 24

@@ -1,4 +1,9 @@
 permissions = ["read_vault", "write_vault"]
 
+[keys]
+n = { command = "variant", desc = "start a new variant" }
+o = { command = "open", desc = "open the jot folder" }
+
 [settings]
 dir = "Jot"
+height = 5

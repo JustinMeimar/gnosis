@@ -1,7 +1,7 @@
 permissions = ["read_vault", "write_vault"]
 
 [keys]
-t = "today"
+t = { command = "today", desc = "open today's note" }
 
 [settings]
 dir = "Daily"

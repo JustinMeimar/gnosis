@@ -1,5 +1,5 @@
 use crate::environment::{self, Editor};
-use crate::plugin::{Prompter, RESERVED_KEYS};
+use crate::plugin::{KeyBinding, Prompter, RESERVED_KEYS};
 use crate::tui::Theme;
 use crate::tui::dashboard::{self, Direction};
 use crate::tui::tile::DashboardTile;
@@ -7,10 +7,12 @@ use ratatui::backend::Backend;
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::crossterm::{execute, terminal};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, List, ListState, Paragraph, StatefulWidget, Widget as _, Wrap,
+    Block, Clear, List, ListState, Padding, Paragraph, StatefulWidget,
+    Widget as _, Wrap,
 };
 use ratatui::{DefaultTerminal, Frame};
 use std::f64::consts::TAU;
@@ -21,6 +23,17 @@ use std::time::{Duration, Instant};
 const FRAME: Duration = Duration::from_millis(80);
 const PULSE_MILLIS: u128 = 1600;
 const GLOW_FLOOR: f64 = 0.4;
+const HELP_HINT: &str = "any key closes";
+
+/// The keys gnosis handles itself, as the footer and help list them.
+const GNOSIS_KEYS: [(&str, &str); 6] = [
+    ("hjkl", "move"),
+    ("enter", "select"),
+    ("s", "settings"),
+    ("c", "config"),
+    ("?", "help"),
+    ("q", "quit"),
+];
 
 pub enum BrowseAction {
     Focus { entry: usize, cursor: usize },
@@ -28,17 +41,20 @@ pub enum BrowseAction {
     Command(String),
     Settings,
     Config,
+    Help,
     Quit,
 }
 
 /// Everything the browse screen shows: the tiles, which one has
-/// focus, the row `cursor` within it, and the keys its plugin binds.
+/// focus, the row `cursor` within it, the keys its plugin binds, and
+/// whether the help modal covers them.
 pub struct BrowseView<'a> {
     pub tiles: &'a [DashboardTile<'a>],
     pub focus: Option<usize>,
     pub cursor: usize,
-    pub keys: &'a [(char, String)],
+    pub keys: &'a [(char, KeyBinding)],
     pub theme: Theme,
+    pub help: bool,
 }
 
 pub struct Screen {
@@ -221,15 +237,19 @@ fn glow(elapsed: Duration, accent: Color) -> Color {
 
 impl BrowseView<'_> {
     fn action(&self, code: KeyCode, placed: &[Rect]) -> Option<BrowseAction> {
+        if self.help {
+            return Some(BrowseAction::Help);
+        }
         match code {
             KeyCode::Enter => Some(BrowseAction::Enter),
             KeyCode::Char('c') => Some(BrowseAction::Config),
             KeyCode::Char('s') => Some(BrowseAction::Settings),
+            KeyCode::Char('?') => Some(BrowseAction::Help),
             KeyCode::Char('q') | KeyCode::Esc => Some(BrowseAction::Quit),
             KeyCode::Char(pressed) if !RESERVED_KEYS.contains(pressed) => {
-                let (_, command) =
+                let (_, binding) =
                     self.keys.iter().find(|(key, _)| *key == pressed)?;
-                Some(BrowseAction::Command(command.clone()))
+                Some(BrowseAction::Command(binding.command.clone()))
             }
             code => {
                 let (entry, cursor) =
@@ -273,6 +293,9 @@ impl BrowseView<'_> {
     }
 
     fn links(&self, placed: &[Rect]) -> Vec<(Rect, &str)> {
+        if self.help {
+            return Vec::new();
+        }
         self.tiles
             .iter()
             .zip(placed)
@@ -301,16 +324,95 @@ impl BrowseView<'_> {
                 glow,
             );
         }
+        Paragraph::new(self.footer()).render(footer, buf);
+        if self.help {
+            self.render_help(body, buf);
+        }
+        placed
+    }
+
+    /// Gnosis's movement keys, the focused plugin's commands, then
+    /// gnosis's own commands.
+    fn footer(&self) -> String {
+        let (movement, commands) = GNOSIS_KEYS.split_at(2);
         let bound = self
             .keys
             .iter()
-            .map(|(key, command)| format!(" · {key} {command}"));
-        Paragraph::new(format!(
-            "gnosis · hjkl move · enter select{} · s settings · c config · q quit",
-            bound.collect::<String>()
-        ))
-        .render(footer, buf);
-        placed
+            .map(|(key, binding)| (key.to_string(), binding.command.as_str()));
+        let movement = movement
+            .iter()
+            .map(|(key, desc)| (key.to_string(), *desc));
+        let commands = commands
+            .iter()
+            .map(|(key, desc)| (key.to_string(), *desc));
+        movement
+            .chain(bound)
+            .chain(commands)
+            .fold("gnosis".to_string(), |footer, (key, desc)| {
+                format!("{footer} · {key} {desc}")
+            })
+    }
+
+    /// The focused plugin's keys above gnosis's, centered over `area`.
+    fn render_help(&self, area: Rect, buf: &mut Buffer) {
+        let plugin = self
+            .keys
+            .iter()
+            .map(|(key, binding)| (key.to_string(), binding.desc.as_str()));
+        let gnosis = GNOSIS_KEYS
+            .iter()
+            .map(|(key, desc)| (key.to_string(), *desc));
+        let mut rows: Vec<(String, &str)> = plugin.collect();
+        if !rows.is_empty() {
+            rows.push((String::new(), ""));
+        }
+        rows.extend(gnosis);
+        let key_width = rows
+            .iter()
+            .map(|(key, _)| key.len())
+            .max()
+            .unwrap_or(0);
+        let lines: Vec<Line> = rows
+            .iter()
+            .map(|(key, desc)| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("{key:<key_width$}  "),
+                        Style::new().fg(self.theme.accent),
+                    ),
+                    Span::raw(*desc),
+                ])
+            })
+            .collect();
+        let title = self
+            .tiles
+            .iter()
+            .find(|tile| Some(tile.entry) == self.focus)
+            .map_or("gnosis", |tile| tile.widget.title.as_str());
+        let width = lines
+            .iter()
+            .map(Line::width)
+            .max()
+            .unwrap_or(0)
+            .max(title.len())
+            .max(HELP_HINT.len());
+        let [modal] = Layout::horizontal([Constraint::Length(fit(width) + 4)])
+            .flex(Flex::Center)
+            .areas(area);
+        let [modal] =
+            Layout::vertical([Constraint::Length(fit(lines.len()) + 2)])
+                .flex(Flex::Center)
+                .areas(modal);
+        Clear.render(modal, buf);
+        Paragraph::new(lines)
+            .block(
+                Block::bordered()
+                    .border_style(Style::new().fg(self.theme.accent))
+                    .title(title)
+                    .title_bottom(HELP_HINT)
+                    .padding(Padding::horizontal(1)),
+            )
+            .render(modal, buf);
     }
 }
 
@@ -322,4 +424,8 @@ fn direction(code: KeyCode) -> Option<Direction> {
         KeyCode::Right | KeyCode::Char('l') => Some(Direction::Right),
         _ => None,
     }
+}
+
+fn fit(cells: usize) -> u16 {
+    u16::try_from(cells).unwrap_or(u16::MAX)
 }

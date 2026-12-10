@@ -1,6 +1,8 @@
 use crate::Fallible;
 use crate::environment::{Config, Environment};
-use crate::plugin::{Cancelled, Entrypoint, Plugin, PluginSource, Prompter};
+use crate::plugin::{
+    Cancelled, Entrypoint, KeyBinding, Plugin, PluginSource, Prompter,
+};
 use crate::tui::Theme;
 use crate::vault;
 use crate::widget::Widget;
@@ -165,12 +167,12 @@ impl Session {
         Ok(self.entries[index].plugin()?.commands()?)
     }
 
-    pub fn key_bindings(&self, index: usize) -> Vec<(char, String)> {
+    pub fn key_bindings(&self, index: usize) -> Vec<(char, KeyBinding)> {
         match self.entries[index].plugin() {
             Ok(plugin) => plugin
                 .keys
                 .iter()
-                .map(|(key, command)| (*key, command.clone()))
+                .map(|(key, binding)| (*key, binding.clone()))
                 .collect(),
             Err(_) => Vec::new(),
         }

@@ -1,5 +1,5 @@
 use super::ctx::{Ctx, JSON_TO_LUA, LUA_TO_JSON, PluginFiles};
-use super::manifest::{Manifest, Permission};
+use super::manifest::{KeyBinding, Manifest, Permission};
 use super::{Entrypoint, Prompter};
 use crate::widget::Widget;
 use mlua::{
@@ -23,7 +23,7 @@ pub struct Plugin {
     budget: InstructionBudget,
     files: PluginFiles,
     permissions: BTreeSet<Permission>,
-    pub keys: BTreeMap<char, String>,
+    pub keys: BTreeMap<char, KeyBinding>,
 }
 
 impl Plugin {

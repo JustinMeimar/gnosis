@@ -8,12 +8,13 @@ use crate::vault;
 pub use ctx::Cancelled;
 use ctx::PluginFiles;
 pub use lua::Plugin;
+pub use manifest::KeyBinding;
 use manifest::Manifest;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 /// Keys gnosis keeps for itself; plugins bind any other character.
-pub const RESERVED_KEYS: &str = "hjklcsq";
+pub const RESERVED_KEYS: &str = "hjklcsq?";
 
 pub type JsonTable = serde_json::Map<String, serde_json::Value>;
 

@@ -1,7 +1,7 @@
 permissions = ["read_vault"]
 
 [keys]
-o = "open"
+o = { command = "open", desc = "pick a recent note to open" }
 
 [settings]
 count = 10

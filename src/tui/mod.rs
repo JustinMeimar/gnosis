@@ -39,6 +39,7 @@ pub fn browse(
 ) -> Fallible<BrowseExit> {
     let mut focus = None;
     let mut cursor = 0;
+    let mut help = false;
     session.start(screen);
     let mut widgets = session.widgets();
     loop {
@@ -74,9 +75,14 @@ pub fn browse(
             cursor,
             keys: &keys,
             theme: session.theme,
+            help,
         };
         let (index, entrypoint) = match (screen.browse(&view)?, focus) {
             (BrowseAction::Quit, _) => return Ok(BrowseExit::Quit),
+            (BrowseAction::Help, _) => {
+                help = !help;
+                continue;
+            }
             (BrowseAction::Config, _) => {
                 session.edit_config(screen)?;
                 return Ok(BrowseExit::Restart);

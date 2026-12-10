@@ -1,28 +1,62 @@
--- Flashcards as notes: each `<dir>/<deck>/<question>.md` is a card whose body
--- is the answer. Enter or r quizzes a deck, n adds a card, o opens the deck.
+-- Flashcards as notes: each `<dir>/<date>_<time>.md` holds `key:` and `tags:`
+-- fields, a `---` line, then the answer. Tags outside the `tags` setting are
+-- ignored. Enter or r quizzes a tag, n writes a blank card and opens it, o
+-- opens the directory.
 
 local DAY = 86400
 
 local config = ...
 
 local root = config.dir .. "/"
+local TEMPLATE = "key: \ntags: \n---\n"
+
+local allowed = {}
+for _, tag in ipairs(config.tags) do
+  allowed[tag] = true
+end
 
 local function today()
   return os.date("%Y-%m-%d")
 end
 
-local function cards(ctx, folder)
+local function parse(text)
+  local head, body = text:match("^(.-)\n%-%-%-\n?(.*)$")
+  if not head then
+    return nil
+  end
+  local card = { tags = {}, answer = body:match("^%s*(.-)%s*$") }
+  for line in head:gmatch("[^\n]+") do
+    local field, value = line:match("^(%w+):%s*(.-)%s*$")
+    if field == "key" then
+      card.key = value
+    elseif field == "tags" then
+      for tag in value:gmatch("[^,%s]+") do
+        card.tags[tag] = allowed[tag]
+      end
+    end
+  end
+  if card.key and card.key ~= "" then
+    return card
+  end
+end
+
+local function cards(ctx)
   local found = {}
   for _, path in ipairs(ctx.list()) do
-    if path:sub(1, #folder) == folder and path:match("%.md$") then
-      found[#found + 1] = path
+    local name = path:sub(1, #root) == root and path:sub(#root + 1)
+    if name and name:match("^[^/]+%.md$") then
+      local card = parse(ctx.read(path))
+      if card then
+        card.path = path
+        found[#found + 1] = card
+      end
     end
   end
   return found
 end
 
-local function due(boxes, path)
-  local entry = boxes[path]
+local function due(boxes, card)
+  local entry = boxes[card.path]
   return not entry or entry.due <= today()
 end
 
@@ -34,84 +68,76 @@ local function shuffle(list)
   return list
 end
 
-local function quiz(ctx, folder)
-  folder = folder or root
+local function quiz(ctx, tag)
   local boxes = ctx.load("boxes") or {}
   local queue = {}
-  for _, path in ipairs(cards(ctx, folder)) do
-    if due(boxes, path) then
-      queue[#queue + 1] = path
+  for _, card in ipairs(cards(ctx)) do
+    if (not tag or card.tags[tag]) and due(boxes, card) then
+      queue[#queue + 1] = card
     end
   end
-  for i, path in ipairs(shuffle(queue)) do
+  for i, card in ipairs(shuffle(queue)) do
     if i > config.per_session then
       break
     end
-    local question = path:match("([^/]+)%.md$")
-    local answer = ctx.read(path):match("^%s*(.-)%s*$")
-    local attempt = ctx.ask(question)
-    local verdict = ctx.ask(("%s\n\nyou:    %s\nanswer: %s\n\ncorrect? y/n"):format(question, attempt, answer))
-    local entry = boxes[path] or { box = 1 }
+    local attempt = ctx.ask(card.key)
+    local verdict = ctx.ask(("%s\n\nyou:    %s\nanswer: %s\n\ncorrect? y/n"):format(card.key, attempt, card.answer))
+    local entry = boxes[card.path] or { box = 1 }
     entry.box = verdict:lower():sub(1, 1) == "y" and math.min(entry.box + 1, #config.intervals) or 1
     entry.due = os.date("%Y-%m-%d", os.time() + config.intervals[entry.box] * DAY)
-    boxes[path] = entry
+    boxes[card.path] = entry
     ctx.save("boxes", boxes)
   end
 end
 
-local function new(ctx, folder)
-  folder = folder or root
-  local question = ctx.ask(("new card in %s"):format(folder))
-  if question == "" then
-    return
-  end
-  local path = folder .. question .. ".md"
-  if not ctx.stat(path) then
-    ctx.write(path, "")
-  end
+local function new(ctx)
+  local path = root .. os.date("%Y-%m-%d_%H-%M-%S") .. ".md"
+  ctx.write(path, TEMPLATE)
   ctx.open(path)
+  if not parse(ctx.read(path)) then
+    ctx.remove(path)
+  end
 end
 
-local function decks(ctx)
+local function tally(ctx)
   local boxes = ctx.load("boxes") or {}
-  local counts, names = {}, {}
-  for _, path in ipairs(cards(ctx, root)) do
-    local folder = path:match("^(.*/)")
-    if not counts[folder] then
-      counts[folder] = { due = 0, total = 0 }
-      names[#names + 1] = folder
-    end
-    local count = counts[folder]
-    count.total = count.total + 1
-    if due(boxes, path) then
-      count.due = count.due + 1
+  local counts, tags = {}, {}
+  for _, card in ipairs(cards(ctx)) do
+    for tag in pairs(card.tags) do
+      if not counts[tag] then
+        counts[tag] = { due = 0, total = 0 }
+        tags[#tags + 1] = tag
+      end
+      counts[tag].total = counts[tag].total + 1
+      if due(boxes, card) then
+        counts[tag].due = counts[tag].due + 1
+      end
     end
   end
-  table.sort(names)
-  return names, counts
+  table.sort(tags)
+  return tags, counts
 end
 
 return {
   commands = {
     quiz = quiz,
     new = new,
-    open = function(ctx, folder)
-      ctx.open(folder or root)
+    open = function(ctx)
+      ctx.open(config.dir)
     end,
   },
 
   activate = quiz,
 
   widget = function(ctx)
-    local names, counts = decks(ctx)
+    local tags, counts = tally(ctx)
     local lines, due_total = {}, 0
-    for _, folder in ipairs(names) do
-      local count = counts[folder]
+    for _, tag in ipairs(tags) do
+      local count = counts[tag]
       due_total = due_total + count.due
-      local label = folder == root and "·" or folder:sub(#root + 1, -2)
       lines[#lines + 1] = {
-        text = ("%-16s %2d due · %d"):format(label, count.due, count.total),
-        value = folder,
+        text = ("%-16s %2d due · %d"):format(tag, count.due, count.total),
+        value = tag,
         style = count.due == 0 and "dim" or nil,
       }
     end

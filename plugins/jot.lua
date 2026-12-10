@@ -1,9 +1,11 @@
 -- Dated notes: every folder under `dir` is a variant. `new <variant> [subdir]
 -- [-t tag,...]` seeds a note from the nearest jot.template and drops it again
--- if it is left unchanged.
+-- if it is left unchanged. The widget lists every folder of notes by its
+-- newest note; enter jots in one, n starts a new variant.
 
 local DEFAULT_TEMPLATE = '---\ntitle: ""\ntags: []\n---\n\n'
 local STAMP = "%m-%d-%Y_%H-%M"
+local UNITS = { { "w", 604800 }, { "d", 86400 }, { "h", 3600 }, { "m", 60 } }
 
 local config = ...
 
@@ -67,6 +69,22 @@ local function sort_key(path)
   return m and (y .. m .. d .. H .. M) or path
 end
 
+local function jot(ctx, folder, tags)
+  local path = folder .. os.date(STAMP) .. ".md"
+  if ctx.stat(path) then
+    ctx.open(path)
+    return { path }
+  end
+  local seed = tagged(template(ctx, folder), tags)
+  ctx.write(path, seed)
+  ctx.open(path)
+  if ctx.read(path) == seed then
+    ctx.remove(path)
+    return
+  end
+  return { path }
+end
+
 local function new(ctx, variant, ...)
   local args, subdir, tags = { ... }, nil, {}
   local i = 1
@@ -91,20 +109,44 @@ local function new(ctx, variant, ...)
   if not known and ctx.ask(("create variant %s? y/n"):format(variant)):lower():sub(1, 1) ~= "y" then
     return
   end
-  local folder = root .. variant .. "/" .. (subdir and subdir .. "/" or "")
-  local path = folder .. os.date(STAMP) .. ".md"
-  if ctx.stat(path) then
-    ctx.open(path)
-    return { path }
+  return jot(ctx, root .. variant .. "/" .. (subdir and subdir .. "/" or ""), tags)
+end
+
+local function variant(ctx)
+  local name = ctx.ask("new variant")
+  if name ~= "" then
+    return jot(ctx, root .. name .. "/", {})
   end
-  local seed = tagged(template(ctx, folder), tags)
-  ctx.write(path, seed)
-  ctx.open(path)
-  if ctx.read(path) == seed then
-    ctx.remove(path)
-    return
+end
+
+local function age(seconds)
+  for _, unit in ipairs(UNITS) do
+    if seconds >= unit[2] then
+      return ("%d%s"):format(seconds // unit[2], unit[1])
+    end
   end
-  return { path }
+  return "now"
+end
+
+-- Folders under `root` holding notes, by their newest note, most recent first.
+local function recent(ctx)
+  local latest = {}
+  for _, path in ipairs(notes(ctx, root)) do
+    local name = path:sub(#root + 1):match("^(.+)/[^/]+$")
+    if name then
+      local modified = ctx.stat(path).modified
+      local entry = latest[name] or { name = name, modified = 0, count = 0 }
+      entry.modified = math.max(entry.modified, modified)
+      entry.count = entry.count + 1
+      latest[name] = entry
+    end
+  end
+  local sorted = {}
+  for _, entry in pairs(latest) do
+    sorted[#sorted + 1] = entry
+  end
+  table.sort(sorted, function(a, b) return a.modified > b.modified end)
+  return sorted
 end
 
 local function list(ctx, limit)
@@ -144,10 +186,34 @@ end
 return {
   commands = {
     new = new,
+    variant = variant,
     list = list,
     search = search,
     open = function(ctx)
       ctx.open(config.dir)
     end,
   },
+
+  activate = function(ctx, folder)
+    if folder then
+      return jot(ctx, root .. folder .. "/", {})
+    end
+    return new(ctx)
+  end,
+
+  widget = function(ctx)
+    local now = os.time()
+    local lines = {}
+    for i, entry in ipairs(recent(ctx)) do
+      lines[i] = {
+        { text = ("%4s  "):format(age(now - entry.modified)), style = "dim" },
+        { text = entry.name, value = entry.name },
+        { text = (" · %d"):format(entry.count), style = "dim" },
+      }
+    end
+    if #lines == 0 then
+      lines[1] = { text = "no jots yet · n to start one", style = "dim" }
+    end
+    return { title = "jot", lines = lines, height = config.height }
+  end,
 }

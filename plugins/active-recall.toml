@@ -1,11 +1,12 @@
 permissions = ["read_vault", "write_vault", "read_data", "write_data"]
 
 [keys]
-r = "quiz"
-n = "new"
-o = "open"
+r = { command = "quiz", desc = "quiz due cards under this tag" }
+n = { command = "new", desc = "write a new card in $EDITOR" }
+o = { command = "open", desc = "open the cards folder" }
 
 [settings]
 dir = "ActiveRecall"
 intervals = [1, 2, 4, 8, 16, 32]
 per_session = 10
+tags = ["cs", "vocabulary", "philosophy"]
