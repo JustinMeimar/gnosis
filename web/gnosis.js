@@ -197,7 +197,7 @@ function render() {
 }
 
 // Masonry: the most columns that fit in MAX_CHARS, each as wide as
-// its widest card, centered; columns center on the tallest one.
+// its widest card, centered.
 function layout(board) {
   const cards = [...board.children];
   if (!cards.length) return;
@@ -225,10 +225,10 @@ function layout(board) {
   }
   cards.forEach((card, index) => {
     const [column, y] = stack.placed[index];
-    const { width, height } = stack.columns[column];
+    const { width } = stack.columns[column];
     card.style.width = `${Math.min(width, room)}px`;
     card.style.left = `${lefts[column]}px`;
-    card.style.top = `${top + (tallest - height) / 2 + y}px`;
+    card.style.top = `${top + y}px`;
   });
   board.style.height = `${top + tallest - gap + parseFloat(style.paddingBottom)}px`;
 }
