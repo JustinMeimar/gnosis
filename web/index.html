@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>gnosis</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
   <link rel="stylesheet" href="gnosis.css">
   <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
@@ -11,6 +14,12 @@
   <script src="gnosis.js" defer></script>
 </head>
 <body>
+  <header id="masthead">
+    <h1>gnosis</h1>
+    <span id="date"></span>
+    <button id="theme" type="button">◐ theme</button>
+    <span id="connection" class="down" title="disconnected"></span>
+  </header>
   <main id="board"></main>
   <footer><span id="keys"></span><span id="status"></span></footer>
 </body>

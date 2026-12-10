@@ -1,8 +1,7 @@
 use ratatui::layout::Rect;
-use std::cmp::Ordering;
-use std::collections::VecDeque;
 
 const COLUMN_GAP: u16 = 1;
+const MAX_WIDTH: u16 = 200;
 
 /// The room a tile wants to show all of its content.
 pub struct TileSize {
@@ -18,142 +17,80 @@ pub enum Direction {
     Right,
 }
 
-/// Terminal cells are about twice as tall as they are wide, so a
-/// circle on screen is twice as many columns as rows.
-const CIRCLE_ASPECT: f64 = 2.0;
-
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 struct TileColumn {
-    members: Vec<usize>,
     width: u16,
     height: u16,
 }
 
-/// Builds a circle out of tiles: each column count is tried, with
-/// tiles dealt to columns so heights follow a circle's profile,
-/// tallest in the middle. Within a column the widest tiles sit at
-/// its middle, every tile hugging the circle's vertical axis. The winner
-/// overflows the height least, then is roundest. Returns one rect
-/// per size, in input order.
+/// Where each tile sits: its column and its top within that column.
+struct Stack {
+    columns: Vec<TileColumn>,
+    placed: Vec<(usize, u16)>,
+}
+
+/// Masonry: the most columns that fit in at most `MAX_WIDTH`, each as
+/// wide as its widest tile, centered; each column is centered
+/// vertically. Returns one rect per size.
 pub fn arrange(sizes: &[TileSize], area: Rect) -> Vec<Rect> {
-    let Some(columns) = (1..=sizes.len())
-        .map(|count| deal(sizes, count, area.width))
-        .filter(|columns| {
-            columns.len() == 1 || total_width(columns) <= area.width
-        })
-        .min_by(|a, b| {
-            let ((a_over, a_round), (b_over, b_round)) =
-                (score(a, area), score(b, area));
-            a_over.cmp(&b_over).then(a_round.total_cmp(&b_round))
+    let room = area.width.min(MAX_WIDTH);
+    let Some(Stack { columns, placed }) = (1..=sizes.len())
+        .rev()
+        .map(|count| stack(sizes, count))
+        .find(|stack| {
+            total_width(&stack.columns) <= room || stack.columns.len() == 1
         })
     else {
         return Vec::new();
     };
-    let mut x = area.x + area.width.saturating_sub(total_width(&columns)) / 2;
-    let mut placed = vec![Rect::default(); sizes.len()];
-    for (rank, column) in columns.iter().enumerate() {
-        let side = (2 * rank + 1).cmp(&columns.len());
-        let mut y = area.y + area.height.saturating_sub(column.height) / 2;
-        for &index in &column.members {
-            let TileSize { width, height } = sizes[index];
-            let width = width.min(column.width);
-            let slack = column.width - width;
-            let left = match side {
-                Ordering::Less => x + slack,
-                Ordering::Equal => x + slack / 2,
-                Ordering::Greater => x,
-            };
-            placed[index] = Rect::new(left, y, width, height).intersection(area);
-            y = y.saturating_add(height);
-        }
+    let width = total_width(&columns);
+    let mut lefts = Vec::with_capacity(columns.len());
+    let mut x = area.x + area.width.saturating_sub(width) / 2;
+    for column in &columns {
+        lefts.push(x);
         x = x.saturating_add(column.width + COLUMN_GAP);
     }
     placed
+        .iter()
+        .zip(sizes)
+        .map(|(&(index, top), size)| {
+            let column = columns[index];
+            let y = area
+                .y
+                .saturating_add(area.height.saturating_sub(column.height) / 2)
+                .saturating_add(top);
+            Rect::new(lefts[index], y, column.width, size.height)
+                .intersection(area)
+        })
+        .collect()
 }
 
-/// Tallest tiles first, each to the column furthest below its share
-/// of a circle's height profile; then each column's members are
-/// ordered widest in the middle.
-fn deal(sizes: &[TileSize], count: usize, max_width: u16) -> Vec<TileColumn> {
-    let profile: Vec<f64> = (0..count)
-        .map(|k| chord((2 * k + 1) as f64 / count as f64 - 1.0))
-        .collect();
-    let profile_sum: f64 = profile.iter().sum();
-    let total: f64 = sizes.iter().map(|size| f64::from(size.height)).sum();
-    let mut order: Vec<usize> = (0..sizes.len()).collect();
-    order.sort_by_key(|&index| std::cmp::Reverse(sizes[index].height));
+/// Each tile, in order, drops into the shortest of `count` columns.
+fn stack(sizes: &[TileSize], count: usize) -> Stack {
     let mut columns = vec![TileColumn::default(); count];
-    for index in order {
-        let deficit = |k: usize| {
-            profile[k] / profile_sum * total - f64::from(columns[k].height)
-        };
-        let Some(neediest) =
-            (0..count).max_by(|&a, &b| deficit(a).total_cmp(&deficit(b)))
-        else {
-            continue;
-        };
-        let column = &mut columns[neediest];
-        column.members.push(index);
-        column.height = column.height.saturating_add(sizes[index].height);
-        column.width = column.width.max(sizes[index].width).min(max_width);
-    }
-    for column in &mut columns {
-        column
-            .members
-            .sort_by_key(|&index| std::cmp::Reverse(sizes[index].width));
-        column.members = middle_out(&column.members);
-    }
-    columns
-}
-
-/// Items ranked largest first, rearranged so the largest sit in the
-/// middle and the smallest at both ends.
-fn middle_out(ranked: &[usize]) -> Vec<usize> {
-    let mut ordered = VecDeque::new();
-    for (rank, &item) in ranked.iter().enumerate() {
-        match rank % 2 {
-            0 => ordered.push_back(item),
-            _ => ordered.push_front(item),
-        }
-    }
-    Vec::from(ordered)
-}
-
-/// The half-height of a unit circle at `t` from its center, in -1..1.
-fn chord(t: f64) -> f64 {
-    (1.0 - t * t).max(0.0).sqrt()
+    let placed = sizes
+        .iter()
+        .map(|size| {
+            let (index, column) = columns
+                .iter_mut()
+                .enumerate()
+                .min_by_key(|(_, column)| column.height)
+                .expect("count is at least one");
+            let top = column.height;
+            column.height = top.saturating_add(size.height);
+            column.width = column.width.max(size.width);
+            (index, top)
+        })
+        .collect();
+    Stack { columns, placed }
 }
 
 fn total_width(columns: &[TileColumn]) -> u16 {
     let gaps = COLUMN_GAP * (columns.len() as u16).saturating_sub(1);
     columns
         .iter()
-        .map(|c| c.width)
+        .map(|column| column.width)
         .fold(gaps, u16::saturating_add)
-}
-
-/// Height overflow, then how far the columns stray from the circle
-/// inscribed in their bounding box plus how far that box strays from
-/// a circle's aspect.
-fn score(columns: &[TileColumn], area: Rect) -> (u16, f64) {
-    let height = columns.iter().map(|c| c.height).max().unwrap_or(0);
-    let width = total_width(columns);
-    let (full_width, full_height) =
-        (f64::from(width.max(1)), f64::from(height.max(1)));
-    let mut x = 0.0;
-    let mut stray = 0.0;
-    for column in columns {
-        let column_width = f64::from(column.width);
-        let middle = (x + column_width / 2.0) / full_width * 2.0 - 1.0;
-        let ideal = full_height * chord(middle);
-        stray += (f64::from(column.height) - ideal).abs() * column_width;
-        x += column_width + f64::from(COLUMN_GAP);
-    }
-    let aspect = ((full_width / full_height).ln() - CIRCLE_ASPECT.ln()).abs();
-    (
-        height.saturating_sub(area.height),
-        stray / (full_width * full_height) + aspect,
-    )
 }
 
 /// The tile nearest `from` in the given direction, if any.

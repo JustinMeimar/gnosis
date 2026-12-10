@@ -1,13 +1,14 @@
 // A gnosis client: speaks PROTOCOL.md over a WebSocket bridged to `gnosis rpc`.
 
-const COLORS = {
-  black: "#000000", red: "#cc0000", green: "#4e9a06", yellow: "#c4a000",
-  blue: "#3465a4", magenta: "#75507b", cyan: "#06989a", gray: "#d3d7cf",
-  darkgray: "#555753", lightred: "#ef2929", lightgreen: "#8ae234",
-  lightyellow: "#fce94f", lightblue: "#729fcf", lightmagenta: "#ad7fa8",
-  lightcyan: "#34e2e2", white: "#eeeeec",
+const COLORS = [
+  "black", "red", "green", "yellow", "blue", "magenta", "cyan", "gray",
+  "darkgray", "lightred", "lightgreen", "lightyellow", "lightblue",
+  "lightmagenta", "lightcyan", "white",
+];
+const ACCENTS = {
+  black: "#555753", red: "#ef2929", green: "#8ae234", yellow: "#ffd73c",
+  blue: "#729fcf", magenta: "#ad7fa8", cyan: "#34e2e2", gray: "#d3d7cf",
 };
-const SHADES = ["#555753", "#0e4429", "#006d32", "#26a641", "#39d353"];
 const GNOSIS_KEYS = [
   ["hjkl", "move"], ["enter", "select"], ["s", "settings"],
   ["c", "config"], ["?", "help"],
@@ -17,6 +18,7 @@ const DIRECTIONS = {
   ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1], ArrowRight: [1, 0],
 };
 const PULSE_MILLIS = 1600;
+const MAX_CHARS = 200;
 
 const socket = new WebSocket(
   new URLSearchParams(location.search).get("ws") ?? "ws://127.0.0.1:7777",
@@ -70,6 +72,7 @@ function status(text) {
 }
 
 socket.onopen = async () => {
+  connected(true);
   await request("initialize", { protocol: 1 });
   await request("start");
   setInterval(() => {
@@ -79,7 +82,42 @@ socket.onopen = async () => {
   }, 1000);
 };
 
-socket.onclose = () => status("disconnected");
+socket.onclose = () => {
+  connected(false);
+  status("disconnected");
+};
+
+function connected(up) {
+  const light = document.getElementById("connection");
+  light.classList.toggle("down", !up);
+  light.title = up ? "connected" : "disconnected";
+}
+
+function savedTheme() {
+  try {
+    return localStorage.getItem("theme");
+  } catch {
+    return null;
+  }
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  try {
+    localStorage.setItem("theme", theme);
+  } catch {}
+}
+
+applyTheme(savedTheme() ?? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
+document.getElementById("theme").onclick = (event) => {
+  event.currentTarget.blur();
+  applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+};
+document.getElementById("date").textContent = new Date().toLocaleDateString(
+  undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" },
+);
+addEventListener("resize", () => render());
+document.fonts.ready.then(() => render());
 
 socket.onmessage = async ({ data }) => {
   const message = JSON.parse(data);
@@ -121,7 +159,8 @@ function element(tag, attributes = {}, ...children) {
 function color(name) {
   if (!name) return undefined;
   if (/^#[0-9a-f]{6}$/i.test(name)) return name;
-  return COLORS[name.toLowerCase()];
+  const known = name.toLowerCase();
+  return COLORS.includes(known) ? `var(--c-${known})` : undefined;
 }
 
 function focused() {
@@ -130,8 +169,9 @@ function focused() {
 
 function render() {
   if (!state) return;
+  const accent = state.theme.accent?.toLowerCase();
   document.documentElement.style.setProperty(
-    "--accent", color(state.theme.accent) ?? "#ffd73c",
+    "--accent", ACCENTS[accent] ?? (/^#[0-9a-f]{6}$/.test(accent) ? accent : "#ffd73c"),
   );
   const tiles = state.plugins.filter((plugin) => plugin.widget);
   if (!tiles.some((plugin) => plugin.name === focus)) {
@@ -140,7 +180,9 @@ function render() {
   }
   const values = focused()?.widget.lines.flat().filter((span) => span.value);
   cursor = Math.min(cursor, Math.max((values?.length ?? 1) - 1, 0));
-  document.getElementById("board").replaceChildren(...tiles.map(tile));
+  const board = document.getElementById("board");
+  board.replaceChildren(...tiles.map(tile));
+  layout(board);
   for (const pre of document.querySelectorAll(".focused pre")) {
     const selected = pre.querySelector(".cursor");
     if (selected) {
@@ -150,8 +192,71 @@ function render() {
   const bound = Object.entries(focused()?.keys ?? {})
     .map(([key, binding]) => [key, binding.command]);
   const keys = [...GNOSIS_KEYS.slice(0, 2), ...bound, ...GNOSIS_KEYS.slice(2)];
-  document.getElementById("keys").textContent =
-    ["gnosis", ...keys.map(([key, desc]) => `${key} ${desc}`)].join(" · ");
+  document.getElementById("keys").replaceChildren(...keys.map(([key, desc]) =>
+    element("span", {}, element("kbd", { textContent: key }), desc)));
+}
+
+// Masonry: the most columns that fit in MAX_CHARS, each as wide as
+// its widest card, centered; columns center on the tallest one.
+function layout(board) {
+  const cards = [...board.children];
+  if (!cards.length) return;
+  const style = getComputedStyle(board);
+  const gap = parseFloat(style.getPropertyValue("--gap"));
+  const [left, right] = [parseFloat(style.paddingLeft), parseFloat(style.paddingRight)];
+  const top = parseFloat(style.paddingTop);
+  const room = board.clientWidth - left - right;
+  const limit = Math.min(room, charWidth() * MAX_CHARS);
+  const widths = cards.map((card) => card.offsetWidth);
+  const heights = cards.map((card) => card.offsetHeight);
+  let stack;
+  for (let count = cards.length; count >= 1; count--) {
+    stack = masonry(widths, heights, count, gap);
+    if (totalWidth(stack.columns, gap) <= limit) break;
+  }
+  const width = Math.min(totalWidth(stack.columns, gap), room);
+  document.documentElement.style.setProperty("--board-width", `${width}px`);
+  const tallest = Math.max(...stack.columns.map((column) => column.height));
+  const lefts = [];
+  let x = left + (room - width) / 2;
+  for (const column of stack.columns) {
+    lefts.push(x);
+    x += column.width + gap;
+  }
+  cards.forEach((card, index) => {
+    const [column, y] = stack.placed[index];
+    const { width, height } = stack.columns[column];
+    card.style.width = `${Math.min(width, room)}px`;
+    card.style.left = `${lefts[column]}px`;
+    card.style.top = `${top + (tallest - height) / 2 + y}px`;
+  });
+  board.style.height = `${top + tallest - gap + parseFloat(style.paddingBottom)}px`;
+}
+
+// Each card, in order, drops into the shortest of `count` columns.
+function masonry(widths, heights, count, gap) {
+  const columns = Array.from({ length: count }, () => ({ width: 0, height: 0 }));
+  const placed = widths.map((width, index) => {
+    const shortest = columns.reduce((best, column) => column.height < best.height ? column : best);
+    const y = shortest.height;
+    shortest.height += heights[index] + gap;
+    shortest.width = Math.max(shortest.width, width);
+    return [columns.indexOf(shortest), y];
+  });
+  return { columns, placed };
+}
+
+function totalWidth(columns, gap) {
+  return columns.reduce((sum, column) => sum + column.width, gap * (columns.length - 1));
+}
+
+function charWidth() {
+  const probe = element("pre", { textContent: "0".repeat(10) });
+  probe.style.cssText = "position:absolute;visibility:hidden;margin:0;font:inherit";
+  document.body.append(probe);
+  const width = probe.getBoundingClientRect().width / 10;
+  probe.remove();
+  return width;
 }
 
 function tile(plugin) {
@@ -164,7 +269,7 @@ function tile(plugin) {
       if (span.value !== undefined) {
         const here = index++;
         node.dataset.index = here;
-        if (isFocused && here === cursor) reverse(node);
+        if (isFocused && here === cursor) node.classList.add("cursor");
         node.onclick = (event) => {
           event.stopPropagation();
           if (isFocused && here === cursor) return activate();
@@ -179,10 +284,15 @@ function tile(plugin) {
   });
   const pre = element("pre", {}, ...rows);
   if (height) pre.style.maxHeight = `calc(var(--line) * ${height})`;
+  const [name, ...meta] = title.split(" · ");
   const node = element(
-    "fieldset",
+    "section",
     { className: isFocused ? "tile focused" : "tile" },
-    element("legend", { textContent: title }),
+    element(
+      "header", {},
+      element("h2", { textContent: name || plugin.name }),
+      element("span", { className: "meta", textContent: meta.join(" · ") }),
+    ),
     pre,
   );
   node.dataset.plugin = plugin.name;
@@ -200,23 +310,16 @@ function spanNode({ text, link, style, shade, fg, bg }) {
     : element("span", { textContent: text || "" });
   if (style) node.className = style;
   if (style === "attention") {
-    node.style.color = "var(--accent)";
     node.style.animationDelay = `-${performance.now() % PULSE_MILLIS}ms`;
   }
   if (shade !== undefined) {
     const step = Math.ceil(Math.min(Math.max(shade, 0), 1) * 4);
-    node.style.background = SHADES[step];
+    node.classList.add("shaded");
+    node.style.background = `var(--shade-${step})`;
   }
   if (color(fg)) node.style.color = color(fg);
   if (color(bg)) node.style.background = color(bg);
   return node;
-}
-
-function reverse(node) {
-  node.classList.add("cursor");
-  const { color: fg, background } = node.style;
-  node.style.color = background || "var(--bg)";
-  node.style.background = fg || "var(--fg)";
 }
 
 function selectedValue() {
@@ -296,9 +399,9 @@ function modal(title, hint, ...body) {
     "div",
     { className: "modal" },
     element(
-      "fieldset",
+      "section",
       {},
-      element("legend", { textContent: title }),
+      element("h2", { textContent: title }),
       ...body,
       element("div", { className: "hint", textContent: hint }),
     ),
@@ -365,9 +468,14 @@ function attach({ title, argv }) {
   if (!window.Terminal) throw new Error("no terminal emulator loaded");
   const host = element("div", { className: "terminal" });
   const close = modal(title, argv.join(" "), host);
+  const style = getComputedStyle(document.documentElement);
   const terminal = new Terminal({
     fontFamily: getComputedStyle(document.body).fontFamily,
-    theme: { background: "#101010" },
+    theme: {
+      background: style.getPropertyValue("--card"),
+      foreground: style.getPropertyValue("--fg"),
+      cursor: style.getPropertyValue("--accent"),
+    },
   });
   const fit = new FitAddon.FitAddon();
   terminal.loadAddon(fit);

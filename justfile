@@ -6,3 +6,13 @@ link:
     find {{plugin_dir}} -xtype l -delete
     for file in {{justfile_directory()}}/plugins/*; do ln -sfn "$file" {{plugin_dir}}/; done
     ls -l {{plugin_dir}}
+
+# Serve the web client on :8000, bridged to `gnosis rpc` on :7777
+web:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build
+    nix shell nixpkgs#websocat -c websocat --text ws-l:127.0.0.1:7777 cmd:'{{justfile_directory()}}/target/debug/gnosis rpc' &
+    trap "trap - EXIT; kill 0" EXIT INT TERM
+    echo "open http://127.0.0.1:8000"
+    python3 -m http.server --bind 127.0.0.1 --directory {{justfile_directory()}}/web 8000
