@@ -5,7 +5,7 @@ mod tile;
 pub use screen::Screen;
 
 use crate::Fallible;
-use crate::plugin::Entrypoint;
+use crate::plugin::{Entrypoint, KeyBinding};
 use crate::session::Session;
 use ratatui::style::Color;
 use screen::{BrowseAction, BrowseView};
@@ -41,13 +41,15 @@ pub fn browse(
     let mut cursor = 0;
     let mut help = false;
     session.start(screen);
-    let mut widgets = session.widgets();
+    let mut state = session.state();
     loop {
-        let tiles: Vec<DashboardTile> = widgets
+        let tiles: Vec<DashboardTile> = state
+            .plugins
             .iter()
-            .map(|(entry, widget)| DashboardTile {
-                entry: *entry,
-                widget,
+            .enumerate()
+            .filter_map(|(entry, plugin)| {
+                let widget = plugin.widget.as_ref()?;
+                Some(DashboardTile { entry, widget })
             })
             .collect();
         match tiles.iter().find(|tile| Some(tile.entry) == focus) {
@@ -60,10 +62,11 @@ pub fn browse(
                 cursor = 0;
             }
         }
-        let keys = match focus {
-            Some(index) => session.key_bindings(index),
-            None => Vec::new(),
-        };
+        let focused = focus.map(|index| &state.plugins[index]);
+        let keys: Vec<(char, KeyBinding)> = focused
+            .iter()
+            .flat_map(|plugin| plugin.keys.clone())
+            .collect();
         let focused_value = tiles
             .iter()
             .find(|tile| Some(tile.entry) == focus)
@@ -74,21 +77,21 @@ pub fn browse(
             focus,
             cursor,
             keys: &keys,
-            theme: session.theme,
+            theme: state.theme,
             help,
         };
-        let (index, entrypoint) = match (screen.browse(&view)?, focus) {
+        let (plugin, entrypoint) = match (screen.browse(&view)?, focused) {
             (BrowseAction::Quit, _) => return Ok(BrowseExit::Quit),
             (BrowseAction::Help, _) => {
                 help = !help;
                 continue;
             }
             (BrowseAction::Config, _) => {
-                session.edit_config(screen)?;
+                session.config(screen)?;
                 return Ok(BrowseExit::Restart);
             }
-            (BrowseAction::Settings, Some(index)) => {
-                session.edit_settings(index, screen)?;
+            (BrowseAction::Settings, Some(plugin)) => {
+                session.settings(&plugin.name, screen)?;
                 return Ok(BrowseExit::Restart);
             }
             (
@@ -102,14 +105,18 @@ pub fn browse(
                 cursor = selected;
                 continue;
             }
-            (BrowseAction::Enter, Some(index)) => (
-                index,
+            (BrowseAction::Refresh, _) => {
+                state = session.state();
+                continue;
+            }
+            (BrowseAction::Enter, Some(plugin)) => (
+                plugin.name.clone(),
                 Entrypoint::Activate {
                     item: focused_value,
                 },
             ),
-            (BrowseAction::Command(name), Some(index)) => (
-                index,
+            (BrowseAction::Command(name), Some(plugin)) => (
+                plugin.name.clone(),
                 Entrypoint::Command {
                     name,
                     args: focused_value.into_iter().collect(),
@@ -117,7 +124,7 @@ pub fn browse(
             ),
             (_, None) => continue,
         };
-        _ = session.launch(index, entrypoint, screen);
-        widgets = session.widgets();
+        _ = session.launch(&plugin, entrypoint, screen);
+        state = session.state();
     }
 }

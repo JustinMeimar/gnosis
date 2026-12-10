@@ -1,0 +1,109 @@
+:root {
+  --bg: #101010;
+  --fg: #d8d8d8;
+  --dim: #6c6c6c;
+  --red: #ef2929;
+  --border: #6c6c6c;
+  --accent: #ffd73c;
+  --line: 1.15em;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/var(--line) "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+
+#board {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  align-content: flex-start;
+  justify-content: center;
+  gap: 0 2ch;
+  padding: 1em 16px;
+}
+
+fieldset.tile {
+  margin: 0;
+  padding: 0 1ch;
+  border: 1px solid var(--border);
+  max-width: 100%;
+  cursor: default;
+}
+
+fieldset.tile.focused { border-color: var(--accent); }
+fieldset.tile legend { padding: 0; white-space: pre; }
+
+.tile pre {
+  position: relative;
+  margin: 0;
+  font: inherit;
+  white-space: pre;
+  overflow: hidden;
+}
+
+.attention { animation: pulse 1.6s ease-in-out infinite; }
+.error { color: var(--red); }
+.dim { color: var(--dim); }
+[data-index] { cursor: pointer; }
+a { color: inherit; }
+
+@keyframes pulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
+}
+
+footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 2ch;
+  padding: 0 16px;
+  white-space: pre;
+  overflow: hidden;
+}
+
+#status { color: var(--dim); text-overflow: ellipsis; overflow: hidden; }
+
+.modal {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 0.5);
+}
+
+.modal fieldset {
+  margin: 0;
+  min-width: min(40ch, 100%);
+  max-width: calc(100vw - 32px);
+  padding: 0.5em 1ch;
+  border: 1px solid var(--accent);
+  background: var(--bg);
+}
+
+.modal legend { padding: 0; }
+.modal .hint { color: var(--dim); }
+.modal pre { margin: 0 0 1em; font: inherit; white-space: pre-wrap; }
+
+.modal input {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  outline: none;
+}
+
+.modal ul { list-style: none; margin: 0; padding: 0; }
+.modal li { cursor: pointer; white-space: pre; }
+.modal li.selected { background: var(--fg); color: var(--bg); }
+.modal .terminal { width: min(100ch, calc(100vw - 48px)); height: 70vh; }
+.modal .keys td:first-child { color: var(--accent); padding-right: 2ch; }

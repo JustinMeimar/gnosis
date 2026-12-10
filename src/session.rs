@@ -1,18 +1,25 @@
 use crate::Fallible;
-use crate::environment::{Config, Environment};
+use crate::environment::{Config, Editor, Environment};
 use crate::plugin::{
     Cancelled, Entrypoint, KeyBinding, Plugin, PluginSource, Prompter,
+    RESERVED_KEYS,
 };
 use crate::tui::Theme;
 use crate::vault;
 use crate::widget::Widget;
-use std::path::PathBuf;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
+use std::path::{Path, PathBuf};
 
-/// Every discovered plugin as one load of the config found it. Both
-/// the CLI and the TUI drive plugins only through here.
+/// Every discovered plugin as one load of the config found it. Every
+/// client drives plugins only through here; its public methods are the
+/// client → host half of PROTOCOL.md.
 pub struct Session {
-    pub theme: Theme,
+    theme: Theme,
     config_file: PathBuf,
+    editor: Editor,
     entries: Vec<PluginEntry>,
 }
 
@@ -28,13 +35,108 @@ enum PluginLoad {
     Ready(Plugin),
 }
 
+#[derive(Serialize)]
+pub struct State {
+    pub theme: Theme,
+    pub reserved_keys: &'static str,
+    pub plugins: Vec<PluginState>,
+}
+
+#[derive(Serialize)]
+pub struct PluginState {
+    pub name: String,
+    pub status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub commands: Vec<String>,
+    pub keys: BTreeMap<char, KeyBinding>,
+    pub widget: Option<Widget>,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Ready,
+    Disabled,
+    Broken,
+    Failed,
+}
+
+pub enum Outcome {
+    Ok,
+    Cancelled,
+    Failed(String),
+}
+
+pub struct Launched {
+    pub outcome: Outcome,
+    pub output: Vec<String>,
+}
+
+/// Why a launch never ran, as opposed to a plugin failing.
+#[derive(Debug)]
+pub enum Refused {
+    NoPlugin(String),
+    Unavailable(String),
+    NoCommand(String),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Refused::NoPlugin(message)
+            | Refused::Unavailable(message)
+            | Refused::NoCommand(message) => f.write_str(message),
+        }
+    }
+}
+
+impl Error for Refused {}
+
+impl State {
+    pub fn plugin(&self, name: &str) -> Result<&PluginState, Refused> {
+        let names = self.plugins.iter().map(|plugin| plugin.name.as_str());
+        let index = position(names, name)?;
+        Ok(&self.plugins[index])
+    }
+}
+
 impl PluginEntry {
-    fn plugin(&self) -> Fallible<&Plugin> {
+    fn plugin(&self) -> Result<&Plugin, Refused> {
         let name = &self.source.name;
         match &self.load {
             PluginLoad::Ready(plugin) => Ok(plugin),
-            PluginLoad::Broken(error) => Err(format!("{name}: {error}").into()),
-            PluginLoad::Disabled => Err(format!("{name} is disabled").into()),
+            PluginLoad::Broken(error) => {
+                Err(Refused::Unavailable(format!("{name}: {error}")))
+            }
+            PluginLoad::Disabled => {
+                Err(Refused::Unavailable(format!("{name} is disabled")))
+            }
+        }
+    }
+
+    fn state(&self) -> PluginState {
+        let (status, error) = match (&self.load, &self.failure) {
+            (PluginLoad::Disabled, _) => (Status::Disabled, None),
+            (PluginLoad::Broken(error), _) => (Status::Broken, Some(error)),
+            (PluginLoad::Ready(_), Some(error)) => {
+                (Status::Failed, Some(error))
+            }
+            (PluginLoad::Ready(_), None) => (Status::Ready, None),
+        };
+        let (commands, keys) = match &self.load {
+            PluginLoad::Ready(plugin) => {
+                (plugin.commands().unwrap_or_default(), plugin.keys.clone())
+            }
+            _ => (Vec::new(), BTreeMap::new()),
+        };
+        PluginState {
+            name: self.source.name.clone(),
+            status,
+            error: error.cloned(),
+            commands,
+            keys,
+            widget: self.widget(),
         }
     }
 
@@ -48,15 +150,6 @@ impl PluginEntry {
             },
         };
         Some(Widget::error(&self.source.name, &error))
-    }
-
-    fn status(&self) -> String {
-        match (&self.load, &self.failure) {
-            (PluginLoad::Disabled, _) => "disabled".into(),
-            (PluginLoad::Broken(error), _) => format!("broken: {error}"),
-            (PluginLoad::Ready(_), Some(error)) => format!("failed: {error}"),
-            (PluginLoad::Ready(_), None) => String::new(),
-        }
     }
 }
 
@@ -75,12 +168,14 @@ impl Session {
             .into());
         }
         let data_root = environment.data_dir()?;
+        let editor = &environment.editor;
         let entries = PluginSource::discover(&config_dir.join("plugins"))?
             .into_iter()
             .map(|source| {
                 let load = match config.disabled.contains(&source.name) {
                     true => PluginLoad::Disabled,
-                    false => match source.load(&vault_root, &data_root) {
+                    false => match source.load(&vault_root, &data_root, editor)
+                    {
                         Ok(plugin) => PluginLoad::Ready(plugin),
                         Err(error) => PluginLoad::Broken(error.to_string()),
                     },
@@ -95,104 +190,72 @@ impl Session {
         Ok(Session {
             theme: config.theme,
             config_file,
+            editor: editor.clone(),
             entries,
         })
     }
 
-    pub fn find(&self, name: &str) -> Fallible<usize> {
-        if let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.source.name == name)
-        {
-            return Ok(index);
+    pub fn state(&self) -> State {
+        State {
+            theme: self.theme,
+            reserved_keys: RESERVED_KEYS,
+            plugins: self.entries.iter().map(PluginEntry::state).collect(),
         }
-        let names: Vec<&str> = self
-            .entries
-            .iter()
-            .map(|entry| entry.source.name.as_str())
-            .collect();
-        Err(
-            format!("no plugin named {name}; have: {}", names.join(", "))
-                .into(),
-        )
     }
 
     /// Runs every loaded plugin's `start`, keeping failures for their
     /// widgets to show.
     pub fn start(&mut self, prompter: &mut dyn Prompter) {
         for index in 0..self.entries.len() {
-            if self.entries[index].plugin().is_ok() {
-                _ = self.launch(index, Entrypoint::Start, prompter);
-            }
+            _ = self.call(index, Entrypoint::Start, prompter);
         }
+    }
+
+    pub fn launch(
+        &mut self,
+        plugin: &str,
+        entrypoint: Entrypoint,
+        prompter: &mut dyn Prompter,
+    ) -> Result<Launched, Refused> {
+        let index = self.find(plugin)?;
+        let loaded = self.entries[index].plugin()?;
+        if let Entrypoint::Command { name, .. } = &entrypoint
+            && loaded
+                .commands()
+                .is_ok_and(|names| !names.contains(name))
+        {
+            return Err(Refused::NoCommand(format!(
+                "{plugin} has no command named {name}"
+            )));
+        }
+        self.call(index, entrypoint, prompter)
     }
 
     /// A cancelled prompt ends the call quietly; any other error is
     /// kept until the plugin's next call succeeds.
-    pub fn launch(
+    fn call(
         &mut self,
         index: usize,
         entrypoint: Entrypoint,
         prompter: &mut dyn Prompter,
-    ) -> Fallible<Vec<String>> {
-        let entry = &mut self.entries[index];
-        let outcome = entry.plugin()?.call(&entrypoint, prompter);
-        let cancelled = outcome.as_ref().is_err_and(|error| {
-            error.chain().any(|cause| cause.is::<Cancelled>())
-        });
-        entry.failure = match &outcome {
-            Err(error) if !cancelled => Some(error.to_string()),
+    ) -> Result<Launched, Refused> {
+        let result = self.entries[index]
+            .plugin()?
+            .call(&entrypoint, prompter);
+        let (outcome, output) = match result {
+            Ok(output) => (Outcome::Ok, output),
+            Err(error)
+                if error.chain().any(|cause| cause.is::<Cancelled>()) =>
+            {
+                (Outcome::Cancelled, Vec::new())
+            }
+            Err(error) => (Outcome::Failed(error.to_string()), Vec::new()),
+        };
+        self.entries[index].failure = match &outcome {
+            Outcome::Failed(error) => Some(error.clone()),
             _ => None,
         };
-        match outcome {
-            Err(_) if cancelled => Ok(Vec::new()),
-            outcome => Ok(outcome?),
-        }
-    }
-
-    pub fn widgets(&self) -> Vec<(usize, Widget)> {
-        self.entries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| Some((index, entry.widget()?)))
-            .collect()
-    }
-
-    pub fn widget(&self, index: usize) -> Option<Widget> {
-        self.entries[index].widget()
-    }
-
-    pub fn commands(&self, index: usize) -> Fallible<Vec<String>> {
-        Ok(self.entries[index].plugin()?.commands()?)
-    }
-
-    pub fn key_bindings(&self, index: usize) -> Vec<(char, KeyBinding)> {
-        match self.entries[index].plugin() {
-            Ok(plugin) => plugin
-                .keys
-                .iter()
-                .map(|(key, binding)| (*key, binding.clone()))
-                .collect(),
-            Err(_) => Vec::new(),
-        }
-    }
-
-    pub fn status_lines(&self) -> Vec<String> {
-        let width = self
-            .entries
-            .iter()
-            .map(|entry| entry.source.name.len())
-            .max()
-            .unwrap_or(0);
-        self.entries
-            .iter()
-            .map(|entry| {
-                format!("{:width$}  {}", entry.source.name, entry.status())
-                    .trim_end()
-                    .into()
-            })
-            .collect()
+        Ok(Launched { outcome, output })
     }
 
     /// Records the choice in the config's `disabled` list; it takes
@@ -206,19 +269,54 @@ impl Session {
         )?)
     }
 
-    pub fn edit_settings(
+    pub fn settings(
         &self,
-        index: usize,
+        plugin: &str,
         prompter: &mut dyn Prompter,
     ) -> Fallible<()> {
-        let path = self.entries[index].source.manifest_path();
+        let path = self.entries[self.find(plugin)?].source.manifest_path();
         vault::create_new(&path, "")?;
-        Ok(prompter.edit(&path)?)
+        self.edit(plugin, &path, prompter)
     }
 
-    pub fn edit_config(&self, prompter: &mut dyn Prompter) -> Fallible<()> {
+    pub fn config(&self, prompter: &mut dyn Prompter) -> Fallible<()> {
         let path = &self.config_file;
         vault::create_new(path, &toml::to_string(&Config::default())?)?;
-        Ok(prompter.edit(path)?)
+        self.edit("gnosis", path, prompter)
     }
+
+    fn edit(
+        &self,
+        title: &str,
+        path: &Path,
+        prompter: &mut dyn Prompter,
+    ) -> Fallible<()> {
+        let dir = path.parent().unwrap_or(Path::new("/"));
+        prompter.attach(title, dir, &self.editor.command(path))?;
+        Ok(())
+    }
+
+    fn find(&self, name: &str) -> Result<usize, Refused> {
+        let names = self
+            .entries
+            .iter()
+            .map(|entry| entry.source.name.as_str());
+        position(names, name)
+    }
+}
+
+fn position<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    name: &str,
+) -> Result<usize, Refused> {
+    names
+        .clone()
+        .position(|candidate| candidate == name)
+        .ok_or_else(|| {
+            let have: Vec<&str> = names.collect();
+            Refused::NoPlugin(format!(
+                "no plugin named {name}; have: {}",
+                have.join(", ")
+            ))
+        })
 }

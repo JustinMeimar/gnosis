@@ -1,5 +1,5 @@
 use super::{JsonTable, RESERVED_KEYS};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -14,7 +14,7 @@ pub struct Manifest {
 }
 
 /// What a plugin key runs, and how the help modal describes it.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyBinding {
     pub command: String,

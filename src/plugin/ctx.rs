@@ -1,5 +1,6 @@
 use super::Prompter;
 use super::manifest::Permission;
+use crate::environment::Editor;
 use crate::vault::{self, VaultPath};
 use mlua::{
     DeserializeOptions, FromLua, Function, Lua, LuaSerdeExt, MultiValue, Scope,
@@ -19,9 +20,11 @@ pub const JSON_TO_LUA: SerializeOptions = SerializeOptions::new()
     .serialize_none_to_null(false)
     .serialize_unit_to_null(false);
 
+/// Where a plugin's files live, and the editor `ctx.open` runs on them.
 pub struct PluginFiles {
     pub vault: PathBuf,
     pub data: PathBuf,
+    pub editor: Editor,
 }
 
 impl PluginFiles {
@@ -176,7 +179,7 @@ impl<'env> Ctx<'env, '_> {
                 Some(Run),
                 scope.create_function(|_, argv: Vec<String>| {
                     self.prompt(|prompter| {
-                        prompter.attach(vault, &argv).map(Some)
+                        prompter.attach(self.name, vault, &argv)
                     })
                 })?,
             ),
@@ -211,7 +214,11 @@ impl<'env> Ctx<'env, '_> {
                         Some(path) => vault::resolve(vault, &path)?,
                         None => vault.clone(),
                     };
-                    self.prompt(|prompter| prompter.edit(&target).map(Some))
+                    let argv = self.files.editor.command(&target);
+                    self.prompt(|prompter| {
+                        prompter.attach(self.name, vault, &argv)
+                    })
+                    .map(drop)
                 })?,
             ),
         ];

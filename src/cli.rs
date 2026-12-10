@@ -1,7 +1,7 @@
 use crate::Fallible;
-use crate::environment::{self, Editor};
+use crate::environment;
 use crate::plugin::{Entrypoint, Prompter};
-use crate::session::Session;
+use crate::session::{Launched, Outcome, PluginState, Session, State, Status};
 use clap::{Parser, Subcommand};
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -37,6 +37,8 @@ pub enum CliCommand {
     Disable { plugin: String },
     /// Edit the gnosis config in $EDITOR
     Config,
+    /// Serve the gnosis protocol (PROTOCOL.md) on stdin and stdout
+    Rpc,
     #[command(external_subcommand)]
     Plugin(Vec<String>),
 }
@@ -59,7 +61,7 @@ impl CliCommand {
     }
 }
 
-pub struct Console(pub Editor);
+pub struct Console;
 
 impl Prompter for Console {
     fn ask(&mut self, _: &str, question: &str) -> io::Result<Option<String>> {
@@ -102,14 +104,11 @@ impl Prompter for Console {
 
     fn attach(
         &mut self,
+        _: &str,
         dir: &Path,
         argv: &[String],
-    ) -> io::Result<Option<i32>> {
-        environment::attach(dir, argv)
-    }
-
-    fn editor(&self) -> &Editor {
-        &self.0
+    ) -> io::Result<Option<Option<i32>>> {
+        environment::attach(dir, argv).map(Some)
     }
 }
 
@@ -120,17 +119,18 @@ impl Console {
         session: &mut Session,
     ) -> Fallible<Vec<String>> {
         Ok(match command {
-            CliCommand::Plugins => session.status_lines(),
+            CliCommand::Plugins => status_lines(&session.state()),
             CliCommand::Activate { plugin, item } => {
                 let entrypoint = Entrypoint::Activate { item };
-                session.launch(session.find(&plugin)?, entrypoint, self)?
+                printed(session.launch(&plugin, entrypoint, self)?)?
             }
             CliCommand::Widget { plugin } => {
-                let index = session.find(&plugin)?;
-                vec![serde_json::to_string_pretty(&session.widget(index))?]
+                let state = session.state();
+                let widget = &state.plugin(&plugin)?.widget;
+                vec![serde_json::to_string_pretty(widget)?]
             }
             CliCommand::Settings { plugin } => {
-                session.edit_settings(session.find(&plugin)?, self)?;
+                session.settings(&plugin, self)?;
                 Vec::new()
             }
             CliCommand::Enable { plugin } => {
@@ -142,10 +142,11 @@ impl Console {
                 Vec::new()
             }
             CliCommand::Config => {
-                session.edit_config(self)?;
+                session.config(self)?;
                 Vec::new()
             }
             CliCommand::Plugin(words) => self.command(session, words)?,
+            CliCommand::Rpc => unreachable!("main serves rpc"),
         })
     }
 
@@ -158,13 +159,19 @@ impl Console {
         let plugin = words
             .next()
             .ok_or("usage: gnosis -- <plugin> [command] [args]")?;
-        let index = session.find(&plugin)?;
-        let commands = session.commands(index)?;
+        let state = session.state();
+        let found = state.plugin(&plugin)?;
+        if let (Status::Disabled | Status::Broken, error) =
+            (found.status, &found.error)
+        {
+            let reason = error.as_deref().unwrap_or("disabled");
+            return Err(format!("{plugin}: {reason}").into());
+        }
         let name = match words.next() {
-            None => return Ok(usage(&plugin, &commands)),
-            Some(name) if !commands.contains(&name) => {
+            None => return Ok(usage(found)),
+            Some(name) if !found.commands.contains(&name) => {
                 let mut lines = vec![format!("no command named {name}")];
-                lines.extend(usage(&plugin, &commands));
+                lines.extend(usage(found));
                 return Err(lines.join("\n").into());
             }
             Some(name) => name,
@@ -173,15 +180,53 @@ impl Console {
             name,
             args: words.collect(),
         };
-        session.launch(index, entrypoint, self)
+        printed(session.launch(&plugin, entrypoint, self)?)
     }
 }
 
-fn usage(plugin: &str, commands: &[String]) -> Vec<String> {
-    if commands.is_empty() {
-        return vec![format!("{plugin} has no commands")];
+fn printed(launched: Launched) -> Fallible<Vec<String>> {
+    match launched.outcome {
+        Outcome::Failed(error) => Err(error.into()),
+        Outcome::Ok | Outcome::Cancelled => Ok(launched.output),
     }
-    let mut lines = vec![format!("usage: gnosis {plugin} <command>")];
-    lines.extend(commands.iter().map(|name| format!("  {name}")));
+}
+
+fn status_lines(state: &State) -> Vec<String> {
+    let width = state
+        .plugins
+        .iter()
+        .map(|plugin| plugin.name.len())
+        .max()
+        .unwrap_or(0);
+    state
+        .plugins
+        .iter()
+        .map(|plugin| {
+            let error = plugin.error.as_deref().unwrap_or_default();
+            let status = match plugin.status {
+                Status::Ready => String::new(),
+                Status::Disabled => "disabled".into(),
+                Status::Broken => format!("broken: {error}"),
+                Status::Failed => format!("failed: {error}"),
+            };
+            format!("{:width$}  {status}", plugin.name)
+                .trim_end()
+                .into()
+        })
+        .collect()
+}
+
+fn usage(plugin: &PluginState) -> Vec<String> {
+    let name = &plugin.name;
+    if plugin.commands.is_empty() {
+        return vec![format!("{name} has no commands")];
+    }
+    let mut lines = vec![format!("usage: gnosis {name} <command>")];
+    lines.extend(
+        plugin
+            .commands
+            .iter()
+            .map(|command| format!("  {command}")),
+    );
     lines
 }

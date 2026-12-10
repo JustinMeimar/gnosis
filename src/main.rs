@@ -1,6 +1,7 @@
 mod cli;
 mod environment;
 mod plugin;
+mod rpc;
 mod session;
 mod tui;
 mod vault;
@@ -11,6 +12,7 @@ use environment::Environment;
 use session::Session;
 use std::error::Error;
 use std::process::ExitCode;
+use std::time::Instant;
 use tui::{BrowseExit, Screen};
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
@@ -28,14 +30,16 @@ fn main() -> ExitCode {
 fn run() -> Fallible<()> {
     let environment = Environment::current()?;
     let Some(command) = CliCommand::parse(&environment.args) else {
-        let mut screen =
-            Screen::new(ratatui::init(), environment.editor.clone());
+        let mut screen = Screen::new(ratatui::init(), Instant::now());
         let result = browse(&environment, &mut screen);
         ratatui::restore();
         return result;
     };
+    if let CliCommand::Rpc = command {
+        return rpc::serve(&environment);
+    }
     let mut session = Session::load(&environment)?;
-    let output = Console(environment.editor).execute(command, &mut session)?;
+    let output = Console.execute(command, &mut session)?;
     for line in output {
         println!("{line}");
     }

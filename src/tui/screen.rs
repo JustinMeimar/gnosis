@@ -1,4 +1,4 @@
-use crate::environment::{self, Editor};
+use crate::environment;
 use crate::plugin::{KeyBinding, Prompter, RESERVED_KEYS};
 use crate::tui::Theme;
 use crate::tui::dashboard::{self, Direction};
@@ -21,6 +21,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const FRAME: Duration = Duration::from_millis(80);
+const REFRESH: Duration = Duration::from_secs(1);
 const PULSE_MILLIS: u128 = 1600;
 const GLOW_FLOOR: f64 = 0.4;
 const HELP_HINT: &str = "any key closes";
@@ -42,6 +43,7 @@ pub enum BrowseAction {
     Settings,
     Config,
     Help,
+    Refresh,
     Quit,
 }
 
@@ -59,7 +61,7 @@ pub struct BrowseView<'a> {
 
 pub struct Screen {
     terminal: DefaultTerminal,
-    editor: Editor,
+    opened: Instant,
 }
 
 impl Prompter for Screen {
@@ -139,31 +141,28 @@ impl Prompter for Screen {
 
     fn attach(
         &mut self,
+        _: &str,
         dir: &Path,
         argv: &[String],
-    ) -> io::Result<Option<i32>> {
+    ) -> io::Result<Option<Option<i32>>> {
         ratatui::restore();
         let status = environment::attach(dir, argv);
         terminal::enable_raw_mode()?;
         execute!(io::stdout(), terminal::EnterAlternateScreen)?;
         self.terminal.clear()?;
-        status
-    }
-
-    fn editor(&self) -> &Editor {
-        &self.editor
+        status.map(Some)
     }
 }
 
 impl Screen {
-    pub fn new(terminal: DefaultTerminal, editor: Editor) -> Screen {
-        Screen { terminal, editor }
+    pub fn new(terminal: DefaultTerminal, opened: Instant) -> Screen {
+        Screen { terminal, opened }
     }
 
     pub fn browse(&mut self, view: &BrowseView) -> io::Result<BrowseAction> {
         let started = Instant::now();
         loop {
-            let glow = glow(started.elapsed(), view.theme.accent);
+            let glow = glow(self.opened.elapsed(), view.theme.accent);
             let mut placed = Vec::new();
             execute!(io::stdout(), terminal::BeginSynchronizedUpdate)?;
             let frame = self
@@ -174,6 +173,9 @@ impl Screen {
             backend.draw(linked.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
             Backend::flush(backend)?;
             execute!(io::stdout(), terminal::EndSynchronizedUpdate)?;
+            if started.elapsed() >= REFRESH && !view.help {
+                return Ok(BrowseAction::Refresh);
+            }
             if !event::poll(FRAME)? {
                 continue;
             }

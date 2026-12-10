@@ -10,6 +10,7 @@ use ctx::PluginFiles;
 pub use lua::Plugin;
 pub use manifest::KeyBinding;
 use manifest::Manifest;
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -18,9 +19,9 @@ pub const RESERVED_KEYS: &str = "hjklcsq?";
 
 pub type JsonTable = serde_json::Map<String, serde_json::Value>;
 
-/// Where a plugin call prompts and runs interactive programs: the TUI when
-/// browsing, the terminal when run from the shell. `None` means the
-/// user cancelled.
+/// The client a plugin call talks to: the TUI when browsing, the
+/// terminal when run from the shell, a remote client over `gnosis rpc`.
+/// `None` means the user cancelled.
 pub trait Prompter {
     fn ask(
         &mut self,
@@ -33,25 +34,30 @@ pub trait Prompter {
         prompt: &str,
         options: &[String],
     ) -> io::Result<Option<String>>;
+    /// Runs `argv` in `dir` with the user attached, returning its exit
+    /// code, itself absent when killed by a signal.
     fn attach(
         &mut self,
+        title: &str,
         dir: &Path,
         argv: &[String],
-    ) -> io::Result<Option<i32>>;
-    fn editor(&self) -> &Editor;
-
-    fn edit(&mut self, path: &Path) -> io::Result<()> {
-        let argv = self.editor().command(path);
-        self.attach(Path::new("."), &argv).map(drop)
-    }
+    ) -> io::Result<Option<Option<i32>>>;
 }
 
 /// Which module function a call runs: `start`, `activate` (given the
 /// chosen widget span's value, if any), or one of `commands`.
+#[derive(Deserialize)]
+#[serde(tag = "call", rename_all = "lowercase")]
 pub enum Entrypoint {
     Start,
-    Activate { item: Option<String> },
-    Command { name: String, args: Vec<String> },
+    Activate {
+        item: Option<String>,
+    },
+    Command {
+        name: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
 }
 
 pub struct PluginSource {
@@ -68,6 +74,7 @@ impl PluginSource {
         &self,
         vault_root: &Path,
         data_root: &Path,
+        editor: &Editor,
     ) -> Fallible<Plugin> {
         let path = self.manifest_path();
         let manifest: Manifest = match vault::read_text(&path)? {
@@ -79,6 +86,7 @@ impl PluginSource {
         let files = PluginFiles {
             vault: vault_root.to_path_buf(),
             data: data_root.join(&self.name),
+            editor: editor.clone(),
         };
         Ok(Plugin::load(&self.name, &code, manifest, files)?)
     }
