@@ -157,6 +157,7 @@ body {
 }
 
 .tile.focused h2 { color: var(--ink); }
+.tile .hotkey { margin-right: 1ch; color: var(--dim); }
 
 .tile .meta {
   color: var(--dim);

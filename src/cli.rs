@@ -31,9 +31,9 @@ pub enum CliCommand {
     Widget { plugin: String },
     /// Edit a plugin's settings in $EDITOR
     Settings { plugin: String },
-    /// Load a plugin again, removing it from the config's `disabled`
+    /// Load a plugin, adding it to the end of the config's `plugins`
     Enable { plugin: String },
-    /// Stop loading a plugin, adding it to the config's `disabled`
+    /// Stop loading a plugin, removing it from the config's `plugins`
     Disable { plugin: String },
     /// Edit the gnosis config in $EDITOR
     Config,

@@ -27,8 +27,9 @@ const GLOW_FLOOR: f64 = 0.4;
 const HELP_HINT: &str = "any key closes";
 
 /// The keys gnosis handles itself, as the footer and help list them.
-const GNOSIS_KEYS: [(&str, &str); 6] = [
+const GNOSIS_KEYS: [(&str, &str); 7] = [
     ("hjkl", "move"),
+    ("1-9", "jump"),
     ("enter", "select"),
     ("s", "settings"),
     ("c", "config"),
@@ -248,6 +249,16 @@ impl BrowseView<'_> {
             KeyCode::Char('s') => Some(BrowseAction::Settings),
             KeyCode::Char('?') => Some(BrowseAction::Help),
             KeyCode::Char('q') | KeyCode::Esc => Some(BrowseAction::Quit),
+            KeyCode::Char(pressed) if pressed.is_ascii_digit() => {
+                let tile = self
+                    .tiles
+                    .iter()
+                    .find(|tile| tile.hotkey == Some(pressed))?;
+                Some(BrowseAction::Focus {
+                    entry: tile.entry,
+                    cursor: 0,
+                })
+            }
             KeyCode::Char(pressed) if !RESERVED_KEYS.contains(pressed) => {
                 let (_, binding) =
                     self.keys.iter().find(|(key, _)| *key == pressed)?;
@@ -336,7 +347,7 @@ impl BrowseView<'_> {
     /// Gnosis's movement keys, the focused plugin's commands, then
     /// gnosis's own commands.
     fn footer(&self) -> String {
-        let (movement, commands) = GNOSIS_KEYS.split_at(2);
+        let (movement, commands) = GNOSIS_KEYS.split_at(3);
         let bound = self
             .keys
             .iter()

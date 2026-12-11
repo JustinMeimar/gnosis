@@ -10,12 +10,33 @@ use ctx::PluginFiles;
 pub use lua::Plugin;
 pub use manifest::KeyBinding;
 use manifest::Manifest;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::{fmt, fs, io};
 
 /// Keys gnosis keeps for itself; plugins bind any other character.
-pub const RESERVED_KEYS: &str = "hjklcsq?";
+pub const RESERVED_KEYS: &str = "hjklcsq?123456789";
+
+/// A plugin's file stem: how the config, clients and the shell
+/// address it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct PluginName(String);
+
+impl Deref for PluginName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PluginName {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 pub type JsonTable = serde_json::Map<String, serde_json::Value>;
 
@@ -61,7 +82,7 @@ pub enum Entrypoint {
 }
 
 pub struct PluginSource {
-    pub name: String,
+    pub name: PluginName,
     pub path: PathBuf,
 }
 
@@ -85,7 +106,7 @@ impl PluginSource {
         let code = fs::read_to_string(&self.path)?;
         let files = PluginFiles {
             vault: vault_root.to_path_buf(),
-            data: data_root.join(&self.name),
+            data: data_root.join(&*self.name),
             editor: editor.clone(),
         };
         Ok(Plugin::load(&self.name, &code, manifest, files)?)
@@ -103,11 +124,12 @@ impl PluginSource {
         for entry in entries {
             let path = entry?.path();
             if path.extension().is_some_and(|ext| ext == "lua") {
-                let name = path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
+                let name = PluginName(
+                    path.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 sources.push(PluginSource { name, path });
             }
         }

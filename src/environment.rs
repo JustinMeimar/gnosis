@@ -1,7 +1,7 @@
 use crate::Fallible;
+use crate::plugin::PluginName;
 use crate::tui::Theme;
 use serde::Deserialize;
-use std::collections::BTreeSet;
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,30 +10,27 @@ use std::process::Command;
 #[derive(Deserialize, serde::Serialize, Default)]
 pub struct Config {
     vault: Option<PathBuf>,
-    #[serde(default)]
-    pub disabled: BTreeSet<String>,
+    /// The plugins to load, in dashboard order; the first nine take
+    /// the number keys. Absent, every plugin loads.
+    pub plugins: Option<Vec<PluginName>>,
     #[serde(default)]
     pub theme: Theme,
 }
 
 impl Config {
-    /// The config text with `plugin` added to or removed from
-    /// `disabled`, keeping the rest of the file as written.
-    pub fn with_plugin_enabled(
+    /// The config text with `plugins` set, keeping the rest of the
+    /// file as written.
+    pub fn with_plugins(
         text: &str,
-        plugin: &str,
-        enabled: bool,
+        plugins: &[PluginName],
     ) -> Fallible<String> {
         let mut document: toml_edit::DocumentMut = text.parse()?;
-        let disabled = document
-            .entry("disabled")
-            .or_insert_with(|| toml_edit::Array::new().into())
-            .as_array_mut()
-            .ok_or("config: disabled must be a list of plugin names")?;
-        disabled.retain(|name| name.as_str() != Some(plugin));
-        if !enabled {
-            disabled.push(plugin);
-        }
+        document["plugins"] = toml_edit::value(
+            plugins
+                .iter()
+                .map(|name| &**name)
+                .collect::<toml_edit::Array>(),
+        );
         Ok(document.to_string())
     }
 }

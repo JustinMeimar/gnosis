@@ -1,8 +1,8 @@
 use crate::Fallible;
 use crate::environment::{Config, Editor, Environment};
 use crate::plugin::{
-    Cancelled, Entrypoint, KeyBinding, Plugin, PluginSource, Prompter,
-    RESERVED_KEYS,
+    Cancelled, Entrypoint, KeyBinding, Plugin, PluginName, PluginSource,
+    Prompter, RESERVED_KEYS,
 };
 use crate::tui::Theme;
 use crate::vault;
@@ -44,7 +44,9 @@ pub struct State {
 
 #[derive(Serialize)]
 pub struct PluginState {
-    pub name: String,
+    pub name: PluginName,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<char>,
     pub status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -95,7 +97,7 @@ impl Error for Refused {}
 
 impl State {
     pub fn plugin(&self, name: &str) -> Result<&PluginState, Refused> {
-        let names = self.plugins.iter().map(|plugin| plugin.name.as_str());
+        let names = self.plugins.iter().map(|plugin| &*plugin.name);
         let index = position(names, name)?;
         Ok(&self.plugins[index])
     }
@@ -115,7 +117,7 @@ impl PluginEntry {
         }
     }
 
-    fn state(&self) -> PluginState {
+    fn state(&self, hotkey: Option<char>) -> PluginState {
         let (status, error) = match (&self.load, &self.failure) {
             (PluginLoad::Disabled, _) => (Status::Disabled, None),
             (PluginLoad::Broken(error), _) => (Status::Broken, Some(error)),
@@ -132,6 +134,7 @@ impl PluginEntry {
         };
         PluginState {
             name: self.source.name.clone(),
+            hotkey,
             status,
             error: error.cloned(),
             commands,
@@ -169,16 +172,35 @@ impl Session {
         }
         let data_root = environment.data_dir()?;
         let editor = &environment.editor;
-        let entries = PluginSource::discover(&config_dir.join("plugins"))?
+        let mut sources = PluginSource::discover(&config_dir.join("plugins"))?;
+        let listed = match config.plugins {
+            Some(listed) => listed,
+            None => sources
+                .iter()
+                .map(|source| source.name.clone())
+                .collect(),
+        };
+        for name in &listed {
+            position(sources.iter().map(|source| &*source.name), name)
+                .map_err(|refused| format!("config: {refused}"))?;
+        }
+        sources.sort_by_key(|source| {
+            listed
+                .iter()
+                .position(|name| *name == source.name)
+                .unwrap_or(usize::MAX)
+        });
+        let entries = sources
             .into_iter()
             .map(|source| {
-                let load = match config.disabled.contains(&source.name) {
-                    true => PluginLoad::Disabled,
-                    false => match source.load(&vault_root, &data_root, editor)
-                    {
-                        Ok(plugin) => PluginLoad::Ready(plugin),
-                        Err(error) => PluginLoad::Broken(error.to_string()),
-                    },
+                let load = match listed.contains(&source.name) {
+                    false => PluginLoad::Disabled,
+                    true => {
+                        match source.load(&vault_root, &data_root, editor) {
+                            Ok(plugin) => PluginLoad::Ready(plugin),
+                            Err(error) => PluginLoad::Broken(error.to_string()),
+                        }
+                    }
                 };
                 PluginEntry {
                     source,
@@ -199,7 +221,20 @@ impl Session {
         State {
             theme: self.theme,
             reserved_keys: RESERVED_KEYS,
-            plugins: self.entries.iter().map(PluginEntry::state).collect(),
+            plugins: self
+                .entries
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| entry.state(self.hotkey(index)))
+                .collect(),
+        }
+    }
+
+    /// Listed plugins come first, so the nth entry is the nth listed.
+    fn hotkey(&self, index: usize) -> Option<char> {
+        match self.entries[index].load {
+            PluginLoad::Disabled => None,
+            _ => char::from_digit(index as u32 + 1, 10),
         }
     }
 
@@ -258,14 +293,20 @@ impl Session {
         Ok(Launched { outcome, output })
     }
 
-    /// Records the choice in the config's `disabled` list; it takes
-    /// effect on the next load.
+    /// Records the choice in the config's `plugins` list, enabling at
+    /// its end; it takes effect on the next load.
     pub fn set_enabled(&self, plugin: &str, enabled: bool) -> Fallible<()> {
-        self.find(plugin)?;
+        let name = &self.entries[self.find(plugin)?].source.name;
         let text = vault::read_text(&self.config_file)?.unwrap_or_default();
+        let config: Config = toml::from_str(&text)?;
+        let mut listed = config.plugins.unwrap_or_else(|| self.names());
+        listed.retain(|listed| listed != name);
+        if enabled {
+            listed.push(name.clone());
+        }
         Ok(vault::write_text(
             &self.config_file,
-            &Config::with_plugin_enabled(&text, plugin, enabled)?,
+            &Config::with_plugins(&text, &listed)?,
         )?)
     }
 
@@ -281,7 +322,9 @@ impl Session {
 
     pub fn config(&self, prompter: &mut dyn Prompter) -> Fallible<()> {
         let path = &self.config_file;
-        vault::create_new(path, &toml::to_string(&Config::default())?)?;
+        let mut config = Config::default();
+        config.plugins = Some(self.names());
+        vault::create_new(path, &toml::to_string(&config)?)?;
         self.edit("gnosis", path, prompter)
     }
 
@@ -297,11 +340,15 @@ impl Session {
     }
 
     fn find(&self, name: &str) -> Result<usize, Refused> {
-        let names = self
-            .entries
-            .iter()
-            .map(|entry| entry.source.name.as_str());
+        let names = self.entries.iter().map(|entry| &*entry.source.name);
         position(names, name)
+    }
+
+    fn names(&self) -> Vec<PluginName> {
+        self.entries
+            .iter()
+            .map(|entry| entry.source.name.clone())
+            .collect()
     }
 }
 

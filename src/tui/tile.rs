@@ -19,10 +19,18 @@ const SHADES: [Color; 5] = [
 /// The widget of the plugin entry at index `entry`.
 pub struct DashboardTile<'a> {
     pub entry: usize,
+    pub hotkey: Option<char>,
     pub widget: &'a Widget,
 }
 
 impl DashboardTile<'_> {
+    fn title(&self) -> String {
+        match self.hotkey {
+            Some(key) => format!("[{key}] {}", self.widget.title),
+            None => self.widget.title.clone(),
+        }
+    }
+
     /// The cells needed to show every line unwrapped, up to the
     /// widget's height.
     pub fn size(&self) -> TileSize {
@@ -33,7 +41,7 @@ impl DashboardTile<'_> {
             .map(line_width)
             .max()
             .unwrap_or(0);
-        let title = Line::from(self.widget.title.as_str()).width();
+        let title = Line::from(self.title()).width();
         TileSize {
             width: fit(widest.max(title).max(MIN_WIDTH)) + 2 * BORDER,
             height: fit(self.visible_rows()) + 2 * BORDER,
@@ -77,7 +85,7 @@ impl DashboardTile<'_> {
         };
         let block = Block::bordered()
             .border_style(border)
-            .title(self.widget.title.as_str());
+            .title(self.title());
         let mut selectable = 0;
         let lines: Vec<Line> = self
             .widget

@@ -49,7 +49,11 @@ pub fn browse(
             .enumerate()
             .filter_map(|(entry, plugin)| {
                 let widget = plugin.widget.as_ref()?;
-                Some(DashboardTile { entry, widget })
+                Some(DashboardTile {
+                    entry,
+                    hotkey: plugin.hotkey,
+                    widget,
+                })
             })
             .collect();
         match tiles.iter().find(|tile| Some(tile.entry) == focus) {

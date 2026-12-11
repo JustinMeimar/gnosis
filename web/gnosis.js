@@ -10,7 +10,7 @@ const ACCENTS = {
   blue: "#729fcf", magenta: "#ad7fa8", cyan: "#34e2e2", gray: "#d3d7cf",
 };
 const GNOSIS_KEYS = [
-  ["hjkl", "move"], ["enter", "select"], ["s", "settings"],
+  ["hjkl", "move"], ["1-9", "jump"], ["enter", "select"], ["s", "settings"],
   ["c", "config"], ["?", "help"],
 ];
 const DIRECTIONS = {
@@ -193,7 +193,7 @@ function render() {
   }
   const bound = Object.entries(focused()?.keys ?? {})
     .map(([key, binding]) => [key, binding.command]);
-  const keys = [...GNOSIS_KEYS.slice(0, 2), ...bound, ...GNOSIS_KEYS.slice(2)];
+  const keys = [...GNOSIS_KEYS.slice(0, 3), ...bound, ...GNOSIS_KEYS.slice(3)];
   document.getElementById("keys").replaceChildren(...keys.map(([key, desc]) =>
     element("span", {}, element("kbd", { textContent: key }), desc)));
 }
@@ -292,7 +292,11 @@ function tile(plugin) {
     { className: isFocused ? "tile focused" : "tile" },
     element(
       "header", {},
-      element("h2", { textContent: name || plugin.name }),
+      element(
+        "h2", {},
+        ...(plugin.hotkey ? [element("span", { className: "hotkey", textContent: plugin.hotkey })] : []),
+        name || plugin.name,
+      ),
       element("span", { className: "meta", textContent: meta.join(" · ") }),
     ),
     pre,
@@ -418,7 +422,13 @@ document.addEventListener("keydown", (event) => {
   if (modals || !state || event.ctrlKey || event.metaKey) return;
   const key = event.key;
   const binding = focused()?.keys[key];
+  const jump = state.plugins.find((plugin) => plugin.hotkey === key && plugin.widget);
   if (DIRECTIONS[key]) move(DIRECTIONS[key]);
+  else if (jump) {
+    focus = jump.name;
+    cursor = 0;
+    render();
+  }
   else if (key === "Enter") activate();
   else if (key === "s" && focus) request("settings", { plugin: focus });
   else if (key === "c") request("config");
