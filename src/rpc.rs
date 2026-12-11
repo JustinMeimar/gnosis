@@ -1,6 +1,6 @@
 use crate::Fallible;
 use crate::environment::Environment;
-use crate::plugin::{Entrypoint, Prompter};
+use crate::plugin::{Entrypoint, Options, Prompter};
 use crate::session::{Launched, Outcome, Refused, Session};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::Deserialize;
@@ -506,21 +506,38 @@ impl Prompter for Client {
         }
     }
 
+    /// Asks again with fresh options each time the client answers
+    /// with a new query.
     fn choose(
         &mut self,
         title: &str,
         prompt: &str,
-        options: &[String],
+        options: &mut Options,
     ) -> io::Result<Option<String>> {
-        let params =
-            json!({"title": title, "prompt": prompt, "options": options});
-        match self.request("choose", params)? {
-            Value::Null => Ok(None),
-            Value::String(choice) if options.contains(&choice) => {
-                Ok(Some(choice))
-            }
-            other => {
-                Err(io::Error::other(format!("choose: not an option: {other}")))
+        let mut query = String::new();
+        loop {
+            let shown = options(&query)?;
+            let params = json!({
+                "title": title, "prompt": prompt, "query": query, "options": shown,
+            });
+            match self.request("choose", params)? {
+                Value::Null => return Ok(None),
+                Value::String(choice) if shown.contains(&choice) => {
+                    return Ok(Some(choice));
+                }
+                Value::Object(answer) => match answer.get("query") {
+                    Some(Value::String(next)) => query = next.clone(),
+                    _ => {
+                        return Err(io::Error::other(format!(
+                            "choose: not a query: {answer:?}"
+                        )));
+                    }
+                },
+                other => {
+                    return Err(io::Error::other(format!(
+                        "choose: not an option: {other}"
+                    )));
+                }
             }
         }
     }

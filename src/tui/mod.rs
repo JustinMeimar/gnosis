@@ -70,6 +70,19 @@ pub fn browse(
         let keys: Vec<(char, KeyBinding)> = focused
             .iter()
             .flat_map(|plugin| plugin.keys.clone())
+            .filter(|(_, binding)| !binding.global)
+            .collect();
+        let globals: Vec<(char, usize, KeyBinding)> = state
+            .plugins
+            .iter()
+            .enumerate()
+            .flat_map(|(entry, plugin)| {
+                plugin
+                    .keys
+                    .iter()
+                    .filter(|(_, binding)| binding.global)
+                    .map(move |(key, binding)| (*key, entry, binding.clone()))
+            })
             .collect();
         let focused_value = tiles
             .iter()
@@ -81,6 +94,7 @@ pub fn browse(
             focus,
             cursor,
             keys: &keys,
+            globals: &globals,
             theme: state.theme,
             help,
         };
@@ -124,6 +138,13 @@ pub fn browse(
                 Entrypoint::Command {
                     name,
                     args: focused_value.into_iter().collect(),
+                },
+            ),
+            (BrowseAction::Global { entry, command }, _) => (
+                state.plugins[entry].name.clone(),
+                Entrypoint::Command {
+                    name: command,
+                    args: Vec::new(),
                 },
             ),
             (_, None) => continue,

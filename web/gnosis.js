@@ -34,6 +34,7 @@ let queue = Promise.resolve();
 let queued = 0;
 let modals = 0;
 let attached = null;
+let picker = null;
 
 function send(message) {
   socket.send(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -191,8 +192,7 @@ function render() {
       pre.scrollTop = Math.floor(selected.offsetTop / pre.clientHeight) * pre.clientHeight;
     }
   }
-  const bound = Object.entries(focused()?.keys ?? {})
-    .map(([key, binding]) => [key, binding.command]);
+  const bound = bindings().map(([key, binding]) => [key, binding.command]);
   const keys = [...GNOSIS_KEYS.slice(0, 3), ...bound, ...GNOSIS_KEYS.slice(3)];
   document.getElementById("keys").replaceChildren(...keys.map(([key, desc]) =>
     element("span", {}, element("kbd", { textContent: key }), desc)));
@@ -377,6 +377,19 @@ function selectedValue() {
   return values?.[cursor]?.value;
 }
 
+// The focused plugin's keys, then every plugin's global ones.
+function bindings() {
+  const local = Object.entries(focused()?.keys ?? {}).filter(([, binding]) => !binding.global);
+  const global = state.plugins.flatMap((plugin) =>
+    Object.entries(plugin.keys).filter(([, binding]) => binding.global));
+  return [...local, ...global];
+}
+
+function globalKey(key) {
+  const plugin = state.plugins.find((plugin) => plugin.keys[key]?.global);
+  return plugin && { plugin: plugin.name, command: plugin.keys[key].command };
+}
+
 function activate() {
   if (!focus) return;
   const item = selectedValue();
@@ -446,6 +459,7 @@ document.addEventListener("keydown", (event) => {
   if (modals || !state || event.ctrlKey || event.metaKey) return;
   const key = event.key;
   const binding = focused()?.keys[key];
+  const global = globalKey(key);
   const jump = state.plugins.find((plugin) => plugin.hotkey === key && plugin.widget);
   if (DIRECTIONS[key]) move(DIRECTIONS[key]);
   else if (jump) {
@@ -457,6 +471,7 @@ document.addEventListener("keydown", (event) => {
   else if (key === "s" && focus) request("settings", { plugin: focus });
   else if (key === "c") request("config");
   else if (key === "?") help();
+  else if (global) request("launch", { plugin: global.plugin, call: "command", name: global.command, args: [] });
   else if (binding && !state.reserved_keys.includes(key)) command(binding.command);
   else return;
   event.preventDefault();
@@ -500,37 +515,87 @@ function ask({ title, question }) {
   });
 }
 
-function choose({ title, prompt, options }) {
+// One picker stays open while the host answers each query with fresh
+// options. Typing runs ahead of the host, which is asked again until
+// it has caught up with the input.
+function choose({ title, prompt, query, options }) {
+  picker ??= openPicker(title, prompt);
   return new Promise((resolve) => {
-    let selected = 0;
-    const items = options.map((option, index) => {
-      const item = element("li", { textContent: option });
-      item.onclick = () => done(index);
-      return item;
-    });
-    const draw = () => items.forEach((item, index) =>
-      item.classList.toggle("selected", index === selected));
-    const close = modal(
-      `${title} · ${prompt}`, "jk select · enter choose · esc abort",
-      element("ul", {}, ...items),
-    );
-    const keys = (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.key === "Enter") done(selected);
-      else if (event.key === "Escape" || event.key === "q") done(null);
-      else if (event.key === "j" || event.key === "ArrowDown") selected = Math.min(selected + 1, options.length - 1);
-      else if (event.key === "k" || event.key === "ArrowUp") selected = Math.max(selected - 1, 0);
-      draw();
-    };
-    function done(index) {
-      document.removeEventListener("keydown", keys, true);
-      close();
-      resolve(index === null ? null : options[index]);
+    if (picker.cancelled) {
+      picker = null;
+      return resolve(null);
     }
-    document.addEventListener("keydown", keys, true);
-    draw();
+    picker.resolve = resolve;
+    if (picker.input.value !== query) picker.reply({ query: picker.input.value });
+    else picker.show(options);
   });
+}
+
+function openPicker(title, prompt) {
+  const input = element("input", { autocomplete: "off" });
+  const list = element("ul");
+  const close = modal(
+    `${title} · ${prompt}`, "type to search · ↑↓ select · enter choose · esc abort",
+    input, list,
+  );
+  let options = [];
+  let selected = 0;
+  const self = {
+    input,
+    resolve: null,
+    cancelled: false,
+    show(next) {
+      options = next;
+      selected = 0;
+      draw();
+    },
+    reply(value) {
+      const resolve = self.resolve;
+      self.resolve = null;
+      resolve(value);
+    },
+  };
+  const draw = () => {
+    list.replaceChildren(...options.map((option, index) => {
+      const item = element("li", { textContent: option });
+      item.classList.toggle("selected", index === selected);
+      item.onclick = () => {
+        selected = index;
+        pick();
+      };
+      return item;
+    }));
+    list.children[selected]?.scrollIntoView({ block: "nearest" });
+  };
+  const pick = () => {
+    if (!self.resolve || options[selected] === undefined) return;
+    close();
+    picker = null;
+    self.reply(options[selected]);
+  };
+  input.oninput = () => {
+    if (self.resolve) self.reply({ query: input.value });
+  };
+  input.onkeydown = (event) => {
+    event.stopPropagation();
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
+      ?? (event.ctrlKey ? { n: 1, j: 1, p: -1, k: -1 }[event.key] : undefined);
+    if (step) {
+      selected = Math.min(Math.max(selected + step, 0), Math.max(options.length - 1, 0));
+      draw();
+    } else if (event.key === "Enter") pick();
+    else if (event.key === "Escape") {
+      close();
+      if (!self.resolve) self.cancelled = true;
+      else {
+        picker = null;
+        self.reply(null);
+      }
+    } else return;
+    event.preventDefault();
+  };
+  input.focus();
+  return self;
 }
 
 function attach({ title, argv }) {
@@ -558,8 +623,7 @@ function attach({ title, argv }) {
 }
 
 function help() {
-  const plugin = Object.entries(focused()?.keys ?? {})
-    .map(([key, binding]) => [key, binding.desc]);
+  const plugin = bindings().map(([key, binding]) => [key, binding.desc]);
   const rows = [...plugin, ...(plugin.length ? [["", ""]] : []), ...GNOSIS_KEYS]
     .map(([key, desc]) => element(
       "tr", {},

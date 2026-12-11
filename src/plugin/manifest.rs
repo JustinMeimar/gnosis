@@ -13,12 +13,16 @@ pub struct Manifest {
     pub settings: JsonTable,
 }
 
-/// What a plugin key runs, and how the help modal describes it.
+/// What a plugin key runs, and how the help modal describes it. A
+/// `global` key works whatever has focus, and no other plugin may
+/// bind it.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyBinding {
     pub command: String,
     pub desc: String,
+    #[serde(default)]
+    pub global: bool,
 }
 
 /// The vault holds notes the user reads; data is the plugin's own

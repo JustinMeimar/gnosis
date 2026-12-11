@@ -117,7 +117,7 @@ impl PluginEntry {
         }
     }
 
-    fn state(&self, hotkey: Option<char>) -> PluginState {
+    fn state(&self) -> PluginState {
         let (status, error) = match (&self.load, &self.failure) {
             (PluginLoad::Disabled, _) => (Status::Disabled, None),
             (PluginLoad::Broken(error), _) => (Status::Broken, Some(error)),
@@ -134,7 +134,7 @@ impl PluginEntry {
         };
         PluginState {
             name: self.source.name.clone(),
-            hotkey,
+            hotkey: None,
             status,
             error: error.cloned(),
             commands,
@@ -190,7 +190,7 @@ impl Session {
                 .position(|name| *name == source.name)
                 .unwrap_or(usize::MAX)
         });
-        let entries = sources
+        let mut entries: Vec<PluginEntry> = sources
             .into_iter()
             .map(|source| {
                 let load = match listed.contains(&source.name) {
@@ -209,6 +209,7 @@ impl Session {
                 }
             })
             .collect();
+        claim_global_keys(&mut entries);
         Ok(Session {
             theme: config.theme,
             config_file,
@@ -224,17 +225,15 @@ impl Session {
             plugins: self
                 .entries
                 .iter()
-                .enumerate()
-                .map(|(index, entry)| entry.state(self.hotkey(index)))
+                .scan(0, |tiles, entry| {
+                    let mut state = entry.state();
+                    if state.widget.is_some() {
+                        *tiles += 1;
+                        state.hotkey = char::from_digit(*tiles, 10);
+                    }
+                    Some(state)
+                })
                 .collect(),
-        }
-    }
-
-    /// Listed plugins come first, so the nth entry is the nth listed.
-    fn hotkey(&self, index: usize) -> Option<char> {
-        match self.entries[index].load {
-            PluginLoad::Disabled => None,
-            _ => char::from_digit(index as u32 + 1, 10),
         }
     }
 
@@ -349,6 +348,34 @@ impl Session {
             .iter()
             .map(|entry| entry.source.name.clone())
             .collect()
+    }
+}
+
+/// The first plugin to make a key global owns it; any other plugin
+/// binding that key is broken.
+fn claim_global_keys(entries: &mut [PluginEntry]) {
+    let mut owners: BTreeMap<char, PluginName> = BTreeMap::new();
+    for entry in entries.iter() {
+        if let PluginLoad::Ready(plugin) = &entry.load {
+            for (key, binding) in &plugin.keys {
+                if binding.global {
+                    owners.entry(*key).or_insert(entry.source.name.clone());
+                }
+            }
+        }
+    }
+    for entry in entries {
+        let PluginLoad::Ready(plugin) = &entry.load else {
+            continue;
+        };
+        let taken = plugin.keys.keys().find_map(|key| {
+            let owner = owners.get(key)?;
+            (*owner != entry.source.name).then_some((key, owner))
+        });
+        if let Some((key, owner)) = taken {
+            entry.load =
+                PluginLoad::Broken(format!("key {key} is global in {owner}"));
+        }
     }
 }
 

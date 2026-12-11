@@ -1,11 +1,13 @@
 use crate::environment;
-use crate::plugin::{KeyBinding, Prompter, RESERVED_KEYS};
+use crate::plugin::{KeyBinding, Options, Prompter, RESERVED_KEYS};
 use crate::tui::Theme;
 use crate::tui::dashboard::{self, Direction};
 use crate::tui::tile::DashboardTile;
 use ratatui::backend::Backend;
 use ratatui::buffer::{Buffer, Cell};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
 use ratatui::crossterm::{execute, terminal};
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -25,6 +27,8 @@ const REFRESH: Duration = Duration::from_secs(1);
 const PULSE_MILLIS: u128 = 1600;
 const GLOW_FLOOR: f64 = 0.4;
 const HELP_HINT: &str = "any key closes";
+const CHOOSE_HINT: &str =
+    "type to search · ↑↓ select · enter choose · esc abort";
 
 /// The keys gnosis handles itself, as the footer and help list them.
 const GNOSIS_KEYS: [(&str, &str); 7] = [
@@ -41,6 +45,7 @@ pub enum BrowseAction {
     Focus { entry: usize, cursor: usize },
     Enter,
     Command(String),
+    Global { entry: usize, command: String },
     Settings,
     Config,
     Help,
@@ -49,13 +54,15 @@ pub enum BrowseAction {
 }
 
 /// Everything the browse screen shows: the tiles, which one has
-/// focus, the row `cursor` within it, the keys its plugin binds, and
-/// whether the help modal covers them.
+/// focus, the row `cursor` within it, the keys its plugin binds, the
+/// global keys with their plugin entries, and whether the help modal
+/// covers them.
 pub struct BrowseView<'a> {
     pub tiles: &'a [DashboardTile<'a>],
     pub focus: Option<usize>,
     pub cursor: usize,
     pub keys: &'a [(char, KeyBinding)],
+    pub globals: &'a [(char, usize, KeyBinding)],
     pub theme: Theme,
     pub help: bool,
 }
@@ -97,43 +104,65 @@ impl Prompter for Screen {
         &mut self,
         title: &str,
         prompt: &str,
-        options: &[String],
+        options: &mut Options,
     ) -> io::Result<Option<String>> {
+        let mut query = String::new();
+        let mut shown = options(&query)?;
         let mut selected = 0;
         loop {
             self.terminal.draw(|frame| {
-                let list = List::new(options.iter().map(String::as_str))
-                    .block(
-                        Block::bordered()
-                            .title(format!("{title} · {prompt}"))
-                            .title_bottom(
-                                "jk select · enter choose · esc abort",
-                            ),
-                    )
+                let block = Block::bordered()
+                    .title(format!("{title} · {prompt}"))
+                    .title_bottom(CHOOSE_HINT);
+                let [input, list] = Layout::vertical([
+                    Constraint::Length(2),
+                    Constraint::Min(0),
+                ])
+                .areas(block.inner(frame.area()));
+                block.render(frame.area(), frame.buffer_mut());
+                Paragraph::new(format!("> {query}█"))
+                    .render(input, frame.buffer_mut());
+                let list_widget = List::new(shown.iter().map(String::as_str))
                     .highlight_style(
                         Style::new().add_modifier(Modifier::REVERSED),
                     );
                 let mut state =
                     ListState::default().with_selected(Some(selected));
                 StatefulWidget::render(
+                    list_widget,
                     list,
-                    frame.area(),
                     frame.buffer_mut(),
                     &mut state,
                 );
             })?;
-            match Self::next_key()?.code {
+            let key = Self::next_key()?;
+            let control = key.modifiers.contains(KeyModifiers::CONTROL);
+            match key.code {
                 KeyCode::Enter => {
-                    return Ok(Some(options[selected].clone()));
+                    if let Some(choice) = shown.get(selected) {
+                        return Ok(Some(choice.clone()));
+                    }
                 }
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    return Ok(None);
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
+                KeyCode::Esc => return Ok(None),
+                KeyCode::Up => selected = selected.saturating_sub(1),
+                KeyCode::Char('p' | 'k') if control => {
                     selected = selected.saturating_sub(1)
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    selected = (selected + 1).min(options.len() - 1)
+                KeyCode::Down => {
+                    selected = (selected + 1).min(shown.len().saturating_sub(1))
+                }
+                KeyCode::Char('n' | 'j') if control => {
+                    selected = (selected + 1).min(shown.len().saturating_sub(1))
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                    shown = options(&query)?;
+                    selected = 0;
+                }
+                KeyCode::Char(c) => {
+                    query.push(c);
+                    shown = options(&query)?;
+                    selected = 0;
                 }
                 _ => {}
             }
@@ -260,6 +289,14 @@ impl BrowseView<'_> {
                 })
             }
             KeyCode::Char(pressed) if !RESERVED_KEYS.contains(pressed) => {
+                if let Some((_, entry, binding)) =
+                    self.globals.iter().find(|(key, ..)| *key == pressed)
+                {
+                    return Some(BrowseAction::Global {
+                        entry: *entry,
+                        command: binding.command.clone(),
+                    });
+                }
                 let (_, binding) =
                     self.keys.iter().find(|(key, _)| *key == pressed)?;
                 Some(BrowseAction::Command(binding.command.clone()))
@@ -343,13 +380,12 @@ impl BrowseView<'_> {
         placed
     }
 
-    /// Gnosis's movement keys, the focused plugin's commands, then
-    /// gnosis's own commands.
+    /// Gnosis's movement keys, the focused plugin's commands, the
+    /// global commands, then gnosis's own commands.
     fn footer(&self) -> String {
         let (movement, commands) = GNOSIS_KEYS.split_at(3);
         let bound = self
-            .keys
-            .iter()
+            .bindings()
             .map(|(key, binding)| (key.to_string(), binding.command.as_str()));
         let movement = movement
             .iter()
@@ -365,11 +401,22 @@ impl BrowseView<'_> {
             })
     }
 
-    /// The focused plugin's keys above gnosis's, centered over `area`.
+    /// The focused plugin's keys, then the global ones.
+    fn bindings(&self) -> impl Iterator<Item = (&char, &KeyBinding)> {
+        let globals = self
+            .globals
+            .iter()
+            .map(|(key, _, binding)| (key, binding));
+        self.keys
+            .iter()
+            .map(|(key, binding)| (key, binding))
+            .chain(globals)
+    }
+
+    /// The plugin keys above gnosis's, centered over `area`.
     fn render_help(&self, area: Rect, buf: &mut Buffer) {
         let plugin = self
-            .keys
-            .iter()
+            .bindings()
             .map(|(key, binding)| (key.to_string(), binding.desc.as_str()));
         let gnosis = GNOSIS_KEYS
             .iter()

@@ -194,14 +194,11 @@ impl<'env> Ctx<'env, '_> {
                 "choose",
                 None,
                 scope.create_function(
-                    |_, (prompt, options): (String, Vec<String>)| {
-                        if options.is_empty() {
-                            return Err(mlua::Error::runtime(
-                                "choose needs a list of options",
-                            ));
-                        }
+                    |_, (prompt, options): (String, Choices)| {
+                        let mut matching =
+                            |query: &str| options.matching(query);
                         self.prompt(|prompter| {
-                            prompter.choose(self.name, &prompt, &options)
+                            prompter.choose(self.name, &prompt, &mut matching)
                         })
                     },
                 )?,
@@ -257,6 +254,45 @@ fn denied(
             "ctx.{method} needs permission {missing}"
         )))
     })
+}
+
+/// What `ctx.choose` picks from: a list filtered by what the user
+/// types, or a function from the typed query to its choices.
+enum Choices {
+    Listed(Vec<String>),
+    Searched(Function),
+}
+
+impl Choices {
+    fn matching(&self, query: &str) -> io::Result<Vec<String>> {
+        match self {
+            Choices::Listed(options) => {
+                let query = query.to_lowercase();
+                Ok(options
+                    .iter()
+                    .filter(|option| option.to_lowercase().contains(&query))
+                    .cloned()
+                    .collect())
+            }
+            Choices::Searched(search) => search
+                .call(query)
+                .map_err(|error| io::Error::other(error.to_string())),
+        }
+    }
+}
+
+impl FromLua for Choices {
+    fn from_lua(value: Value, lua: &Lua) -> mlua::Result<Self> {
+        match value {
+            Value::Function(search) => Ok(Choices::Searched(search)),
+            value => match Vec::<String>::from_lua(value, lua)? {
+                options if options.is_empty() => Err(mlua::Error::runtime(
+                    "choose needs a list of options or a function",
+                )),
+                options => Ok(Choices::Listed(options)),
+            },
+        }
+    }
 }
 
 impl FromLua for VaultPath {

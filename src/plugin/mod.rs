@@ -38,6 +38,9 @@ impl fmt::Display for PluginName {
     }
 }
 
+/// The choices matching a query, as `ctx.choose` lists them.
+pub type Options<'a> = dyn FnMut(&str) -> io::Result<Vec<String>> + 'a;
+
 pub type JsonTable = serde_json::Map<String, serde_json::Value>;
 
 /// The client a plugin call talks to: the TUI when browsing, the
@@ -49,11 +52,12 @@ pub trait Prompter {
         title: &str,
         question: &str,
     ) -> io::Result<Option<String>>;
+    /// `options` gives the choices matching what the user has typed.
     fn choose(
         &mut self,
         title: &str,
         prompt: &str,
-        options: &[String],
+        options: &mut Options,
     ) -> io::Result<Option<String>>;
     /// Runs `argv` in `dir` with the user attached, returning its exit
     /// code, itself absent when killed by a signal.

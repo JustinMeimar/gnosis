@@ -1,6 +1,6 @@
 use crate::Fallible;
 use crate::environment;
-use crate::plugin::{Entrypoint, Prompter};
+use crate::plugin::{Entrypoint, Options, Prompter};
 use crate::session::{Launched, Outcome, PluginState, Session, State, Status};
 use clap::{Parser, Subcommand};
 use std::io::{self, Write as _};
@@ -79,25 +79,28 @@ impl Prompter for Console {
         &mut self,
         title: &str,
         prompt: &str,
-        options: &[String],
+        options: &mut Options,
     ) -> io::Result<Option<String>> {
         let mut stderr = io::stderr();
-        writeln!(stderr, "{prompt}")?;
-        for (index, option) in options.iter().enumerate() {
-            writeln!(stderr, "{:>3}  {option}", index + 1)?;
-        }
-        let range = format!("pick 1-{}", options.len());
+        let mut query = String::new();
         loop {
-            let Some(text) = self.ask(title, &range)? else {
+            let shown = options(&query)?;
+            writeln!(stderr, "{prompt}")?;
+            for (index, option) in shown.iter().enumerate() {
+                writeln!(stderr, "{:>3}  {option}", index + 1)?;
+            }
+            let hint = format!("pick 1-{}, or type to search", shown.len());
+            let Some(text) = self.ask(title, &hint)? else {
                 return Ok(None);
             };
             let picked = text
                 .trim()
                 .parse::<usize>()
                 .ok()
-                .and_then(|number| options.get(number.checked_sub(1)?));
-            if let Some(option) = picked {
-                return Ok(Some(option.clone()));
+                .and_then(|number| shown.get(number.checked_sub(1)?));
+            match picked {
+                Some(option) => return Ok(Some(option.clone())),
+                None => query = text,
             }
         }
     }

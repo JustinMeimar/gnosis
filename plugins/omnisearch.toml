@@ -1,0 +1,7 @@
+permissions = ["read_vault"]
+
+[keys]
+"/" = { command = "search", desc = "search the vault", global = true }
+
+[settings]
+limit = 50
