@@ -55,10 +55,12 @@ impl DashboardTile<'_> {
             .map_or(rows, |height| rows.min(height))
     }
 
-    /// The rows hidden above: the cursor's row centered, clamped so
-    /// no rows go unused at either end.
+    /// The rows hidden above: every page before the cursor's.
     pub fn scroll(&self, cursor: Option<usize>) -> u16 {
-        let visible = self.visible_rows();
+        fit(self.page(cursor) * self.visible_rows())
+    }
+
+    fn page(&self, cursor: Option<usize>) -> usize {
         let mut seen = 0;
         let cursor_row = cursor.and_then(|cursor| {
             self.widget.lines.iter().position(|line| {
@@ -66,8 +68,14 @@ impl DashboardTile<'_> {
                 seen > cursor
             })
         });
-        let wanted = cursor_row.unwrap_or(0).saturating_sub(visible / 2);
-        fit(wanted.min(self.widget.lines.len() - visible))
+        cursor_row.unwrap_or(0) / self.visible_rows().max(1)
+    }
+
+    fn pages(&self) -> usize {
+        self.widget
+            .lines
+            .len()
+            .div_ceil(self.visible_rows().max(1))
     }
 
     pub fn render(
@@ -83,9 +91,15 @@ impl DashboardTile<'_> {
         } else {
             Style::new()
         };
-        let block = Block::bordered()
+        let mut block = Block::bordered()
             .border_style(border)
             .title(self.title());
+        if self.pages() > 1 {
+            let page = self.page(focused_cursor) + 1;
+            block = block.title_bottom(
+                Line::from(format!("{page}/{}", self.pages())).right_aligned(),
+            );
+        }
         let mut selectable = 0;
         let lines: Vec<Line> = self
             .widget
@@ -117,6 +131,15 @@ impl DashboardTile<'_> {
             .into_iter()
             .filter(|(span, _)| span.value().is_some())
             .map(|(_, rect)| rect)
+            .collect()
+    }
+
+    /// The targets on the first page, the one an unfocused tile shows.
+    pub fn arrivals(&self, area: Rect) -> Vec<Rect> {
+        let bottom = area.y + BORDER + fit(self.visible_rows());
+        self.targets(area)
+            .into_iter()
+            .take_while(|rect| rect.y < bottom)
             .collect()
     }
 

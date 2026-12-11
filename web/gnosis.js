@@ -188,7 +188,7 @@ function render() {
   for (const pre of document.querySelectorAll(".focused pre")) {
     const selected = pre.querySelector(".cursor");
     if (selected) {
-      pre.scrollTop = selected.offsetTop - (pre.clientHeight - selected.offsetHeight) / 2;
+      pre.scrollTop = Math.floor(selected.offsetTop / pre.clientHeight) * pre.clientHeight;
     }
   }
   const bound = Object.entries(focused()?.keys ?? {})
@@ -265,13 +265,17 @@ function tile(plugin) {
   const { title, lines, height } = plugin.widget;
   const isFocused = plugin.name === focus;
   let index = 0;
-  const rows = lines.map((line) => {
+  let cursorRow = 0;
+  const rows = lines.map((line, row) => {
     const spans = (Array.isArray(line) ? line : [line]).map((span) => {
       const node = spanNode(typeof span === "string" ? { text: span } : span);
       if (span.value !== undefined) {
         const here = index++;
         node.dataset.index = here;
-        if (isFocused && here === cursor) node.classList.add("cursor");
+        if (isFocused && here === cursor) {
+          node.classList.add("cursor");
+          cursorRow = row;
+        }
         node.onclick = (event) => {
           event.stopPropagation();
           if (isFocused && here === cursor) return activate();
@@ -284,8 +288,13 @@ function tile(plugin) {
     });
     return element("div", {}, ...spans);
   });
+  const pages = height ? Math.ceil(rows.length / height) : 1;
+  while (rows.length < pages * height) rows.push(element("div", {}, " "));
   const pre = element("pre", {}, ...rows);
   if (height) pre.style.maxHeight = `calc(var(--line) * ${height})`;
+  const page = pages > 1
+    ? [element("div", { className: "page", textContent: `${Math.floor(cursorRow / height) + 1}/${pages}` })]
+    : [];
   const [name, ...meta] = title.split(" · ");
   const node = element(
     "section",
@@ -300,6 +309,7 @@ function tile(plugin) {
       element("span", { className: "meta", textContent: meta.join(" · ") }),
     ),
     pre,
+    ...page,
   );
   node.dataset.plugin = plugin.name;
   node.onclick = () => {
@@ -400,11 +410,25 @@ function nearest(nodes, origin, [dx, dy]) {
   return best;
 }
 
+// The nodes not scrolled out of their tile's view.
+function shown(nodes) {
+  return [...nodes].filter((node) => {
+    const view = node.closest("pre").getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    return box.top >= view.top && box.bottom <= view.bottom + 1;
+  });
+}
+
 function move(direction) {
   const from = document.querySelector(".tile.focused");
   if (!from) return;
   const here = (from.querySelector(".cursor") ?? from).getBoundingClientRect();
-  const next = nearest(from.querySelectorAll("[data-index]"), here, direction);
+  const sameRow = (node) => {
+    const box = node.getBoundingClientRect();
+    return box.top < here.bottom && here.top < box.bottom;
+  };
+  const spans = [...from.querySelectorAll("[data-index]")];
+  const next = nearest(direction[0] ? spans.filter(sameRow) : spans, here, direction);
   if (next) {
     cursor = Number(next.dataset.index);
     return render();
@@ -412,7 +436,7 @@ function move(direction) {
   const others = [...document.querySelectorAll(".tile")].filter((node) => node !== from);
   const to = nearest(others, from.getBoundingClientRect(), direction);
   if (!to) return;
-  const arrival = nearest(to.querySelectorAll("[data-index]"), here, direction);
+  const arrival = nearest(shown(to.querySelectorAll("[data-index]")), here, direction);
   focus = to.dataset.plugin;
   cursor = arrival ? Number(arrival.dataset.index) : 0;
   render();

@@ -286,8 +286,7 @@ impl BrowseView<'_> {
             .position(|tile| Some(tile.entry) == self.focus)?;
         let targets = self.tiles[from].targets(*placed.get(from)?);
         if targets.get(self.cursor).is_some()
-            && let Some(next) =
-                dashboard::neighbor(&targets, self.cursor, toward)
+            && let Some(next) = dashboard::step(&targets, self.cursor, toward)
         {
             return Some((self.tiles[from].entry, next));
         }
@@ -300,7 +299,7 @@ impl BrowseView<'_> {
             None => placed[from],
         };
         let to = dashboard::neighbor(placed, from, toward)?;
-        let arrivals = self.tiles[to].targets(placed[to]);
+        let arrivals = self.tiles[to].arrivals(placed[to]);
         let cursor = dashboard::landing(&arrivals, origin, toward);
         Some((self.tiles[to].entry, cursor.unwrap_or(0)))
     }

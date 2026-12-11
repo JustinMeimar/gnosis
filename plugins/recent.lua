@@ -81,6 +81,6 @@ return {
         value = file.path,
       }
     end
-    return { title = "recent", lines = lines }
+    return { title = "recent", lines = lines, height = config.height }
   end,
 }

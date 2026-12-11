@@ -4,5 +4,6 @@ permissions = ["read_vault"]
 o = { command = "open", desc = "pick a recent note to open" }
 
 [settings]
-count = 10
+count = 50
+height = 10
 pattern = "%.md$"

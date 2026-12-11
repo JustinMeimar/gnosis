@@ -6,7 +6,7 @@ const ERROR_WIDTH: usize = 60;
 /// What a plugin's `widget` function returns: a title and lines of
 /// text. Spans carrying a `value` are what the cursor rests on and
 /// what `activate` receives; a `link` URL makes a span clickable. Plugins do all layout themselves; a
-/// `height` caps the rows shown, scrolling to keep the cursor in view.
+/// `height` caps the rows shown, paging to keep the cursor in view.
 #[derive(Serialize, Deserialize)]
 pub struct Widget {
     #[serde(default)]

@@ -99,11 +99,32 @@ pub fn neighbor(
     from: usize,
     toward: Direction,
 ) -> Option<usize> {
-    let origin = tiles.get(from)?;
-    tiles
+    nearest(tiles, from, toward, |_| true)
+}
+
+/// The span nearest `from` in the given direction; sideways moves
+/// stay on its row.
+pub fn step(spans: &[Rect], from: usize, toward: Direction) -> Option<usize> {
+    let origin = spans.get(from)?;
+    nearest(spans, from, toward, |span| match toward {
+        Direction::Left | Direction::Right => {
+            span.top() < origin.bottom() && origin.top() < span.bottom()
+        }
+        Direction::Up | Direction::Down => true,
+    })
+}
+
+fn nearest(
+    rects: &[Rect],
+    from: usize,
+    toward: Direction,
+    allowed: impl Fn(&Rect) -> bool,
+) -> Option<usize> {
+    let origin = rects.get(from)?;
+    rects
         .iter()
         .enumerate()
-        .filter(|&(index, _)| index != from)
+        .filter(|&(index, rect)| index != from && allowed(rect))
         .filter_map(|(index, tile)| {
             Some((distance(origin, tile, toward)?, index))
         })
