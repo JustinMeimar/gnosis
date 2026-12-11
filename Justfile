@@ -15,4 +15,9 @@ web:
     nix shell nixpkgs#websocat -c websocat --text ws-l:127.0.0.1:7777 cmd:'{{justfile_directory()}}/target/debug/gnosis rpc' &
     trap "trap - EXIT; kill 0" EXIT INT TERM
     echo "open http://127.0.0.1:8000"
-    python3 -m http.server --bind 127.0.0.1 --directory {{justfile_directory()}}/web 8000
+    cd {{justfile_directory()}}/web && python3 -c 'import http.server as h
+    class NoCache(h.SimpleHTTPRequestHandler):
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+    h.test(NoCache, h.ThreadingHTTPServer, port=8000, bind="127.0.0.1")'
