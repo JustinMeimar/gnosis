@@ -179,6 +179,15 @@ body {
 .error { color: var(--red); }
 .dim { color: var(--dim); }
 .shaded { border-radius: 3px; }
+
+.mosaic {
+  display: inline-block;
+  width: 1ch;
+  height: var(--line);
+  vertical-align: top;
+  background: currentColor;
+  mask-size: 100% 100%;
+}
 a { color: inherit; text-decoration-color: var(--ink); text-underline-offset: 3px; }
 
 [data-index] { cursor: pointer; border-radius: 3px; }

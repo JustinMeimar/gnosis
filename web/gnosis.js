@@ -18,6 +18,8 @@ const DIRECTIONS = {
   ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1], ArrowRight: [1, 0],
 };
 const PULSE_MILLIS = 1600;
+const QUADRANTS = "▘▝▀▖▌▞▛▗▚▐▜▄▙▟█";
+const MOSAIC = /([▀▄█▌▐▖-▟\u{1fb00}-\u{1fb3b}])/u;
 const MAX_CHARS = 200;
 
 const socket = new WebSocket(
@@ -305,9 +307,12 @@ function tile(plugin) {
 }
 
 function spanNode({ text, link, style, shade, fg, bg }) {
+  const glyphs = (text || "").split(MOSAIC)
+    .map((part, index) => index % 2 ? mosaic(part) : part)
+    .filter((part) => part !== "");
   const node = link
-    ? element("a", { href: link, target: "_blank", textContent: text })
-    : element("span", { textContent: text || "" });
+    ? element("a", { href: link, target: "_blank" }, ...glyphs)
+    : element("span", {}, ...glyphs);
   if (style) node.className = style;
   if (style === "attention") {
     node.style.animationDelay = `-${performance.now() % PULSE_MILLIS}ms`;
@@ -320,6 +325,36 @@ function spanNode({ text, link, style, shade, fg, bg }) {
   if (color(fg)) node.style.color = color(fg);
   if (color(bg)) node.style.background = color(bg);
   return node;
+}
+
+// Block and sextant characters, drawn as masks so they tile like a
+// terminal's instead of falling back to a font with other metrics.
+const masks = new Map();
+
+function mosaic(char) {
+  if (!masks.has(char)) masks.set(char, mask(...cells(char)));
+  const node = element("span", { className: "mosaic" });
+  node.style.maskImage = masks.get(char);
+  return node;
+}
+
+function cells(char) {
+  const quadrant = QUADRANTS.indexOf(char);
+  if (quadrant >= 0) return [quadrant + 1, 2];
+  const code = char.codePointAt(0) - 0x1fb00;
+  return [code + 1 + (code >= 20) + (code >= 40), 3];
+}
+
+function mask(bits, rows) {
+  const rects = [];
+  for (let cell = 0; cell < rows * 2; cell++) {
+    if (bits & (1 << cell)) {
+      rects.push(`<rect x='${cell % 2}' y='${cell >> 1}' width='1' height='1'/>`);
+    }
+  }
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 ${rows}' `
+    + `preserveAspectRatio='none' shape-rendering='crispEdges'>${rects.join("")}</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
 function selectedValue() {
